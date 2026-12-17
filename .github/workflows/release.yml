@@ -171,7 +171,7 @@ jobs:
           | Image | \`${IMAGE}:${VERSION}@${DIGEST}\` (linux/amd64, linux/arm64) |
           | Helm chart | \`helm install runner-router ${CHART}/runner-router --version ${VERSION}\` (or the attached .tgz) |
 
-          Verify the image signature and provenance:
+          Verify the image signature (cosign v3+) and provenance:
 
           \`\`\`bash
           cosign verify ${IMAGE}@${DIGEST} \\
