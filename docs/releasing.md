@@ -2,11 +2,18 @@
 
 ## One-time setup
 
-1. **Docker Hub:** the public repository `liczitech/runner-router`. Create an access token
-   (Account settings → Personal access tokens) with *Read & Write* on it, then in this GitHub
-   repository:
+1. **Docker Hub:** the public repository `liczitech/runner-router`. Create a token that can
+   push to it:
+   - a personal access token of an account with push rights (Account settings → Personal
+     access tokens, access *Read & Write*, with an expiry). It covers every repository the
+     account can push to, not just this one; or
+   - on a Docker Team or Business organization, an organization access token
+     (Organization settings → Access tokens) limited to `liczitech/runner-router`, push and
+     pull. Its username is the organization name.
+
+   Then in this GitHub repository:
    - secret `DOCKERHUB_TOKEN`: the token;
-   - variable `DOCKERHUB_USERNAME`: the account it belongs to.
+   - variable `DOCKERHUB_USERNAME`: the account (or organization) the token belongs to.
 
    ```bash
    gh secret set DOCKERHUB_TOKEN -R liczi-tech/runner-router
