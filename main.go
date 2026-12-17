@@ -15,10 +15,12 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,9 +30,16 @@ import (
 
 var version = "dev"
 
+// Variable scopes (VARIABLE_SCOPE): one organization variable, or one variable per repository.
+const (
+	scopeOrganization = "organization"
+	scopeRepository   = "repository"
+)
+
 type Config struct {
 	Org             string
 	Variable        string
+	Scope           string
 	Pools           []Pool
 	FailSafe        int // index into Pools
 	Poll            time.Duration
@@ -40,6 +49,11 @@ type Config struct {
 	API             string
 	Decide          DecideConfig
 	Reroute         RerouteConfig
+	// WritesPerHour caps variable writes (VARIABLE_WRITES_PER_HOUR) and scales the switch hold;
+	// ReadsPerMinute paces the load reads (READS_PER_MINUTE). 0, only in a Config built by
+	// hand, turns the budget off.
+	WritesPerHour  int
+	ReadsPerMinute int
 }
 
 func env(name, def string) string {
@@ -87,6 +101,19 @@ func loadConfig() (Config, error) {
 		Decide: DecideConfig{
 			StallAfter: dur("STALL_AFTER", "5m"),
 		},
+	}
+
+	c.Scope = env("VARIABLE_SCOPE", scopeOrganization)
+	if c.Scope != scopeOrganization && c.Scope != scopeRepository {
+		errs = append(errs, fmt.Sprintf("VARIABLE_SCOPE: %q is neither organization nor repository", c.Scope))
+	}
+	c.WritesPerHour = num("VARIABLE_WRITES_PER_HOUR", "400")
+	c.ReadsPerMinute = num("READS_PER_MINUTE", "600")
+	if c.WritesPerHour < 1 {
+		errs = append(errs, "VARIABLE_WRITES_PER_HOUR must be at least 1")
+	}
+	if c.ReadsPerMinute < 1 {
+		errs = append(errs, "READS_PER_MINUTE must be at least 1")
 	}
 
 	c.Decide.MinFree = num("MIN_FREE", "2")
@@ -173,6 +200,9 @@ func needsGitHubLoad(pools []Pool) bool {
 // Actions: write (cancel and re-run) only while REROUTE is on.
 func tokenPermissions(c Config) map[string]string {
 	perms := map[string]string{"organization_actions_variables": "write"}
+	if c.Scope == scopeRepository {
+		perms = map[string]string{"actions_variables": "write"}
+	}
 	if needsGitHubLoad(c.Pools) || c.Reroute.Enabled {
 		perms["actions"] = "read"
 	}
@@ -236,11 +266,20 @@ type Router struct {
 	switches   map[string]int
 	errorsByOp map[string]int
 	rr         rerouteState
+
+	now        func() time.Time
+	repoValues map[string]string // repository scope: each managed repository's value as last read or written
+	writes     []time.Time       // variable writes of the last hour, for the write budget
+	nWrites    int
+	passRepos  int // repositories and active runs of the last load pass, for read pacing
+	passRuns   int
+	effPoll    time.Duration
 }
 
 func NewRouter(cfg Config, gh *GitHub, h *http.Client, log *slog.Logger) *Router {
 	r := &Router{cfg: cfg, gh: gh, http: h, hosted: githubHostedIndex(cfg.Pools), log: log,
-		switches: map[string]int{}, errorsByOp: map[string]int{}, rr: newRerouteState()}
+		switches: map[string]int{}, errorsByOp: map[string]int{}, rr: newRerouteState(),
+		now: time.Now, effPoll: cfg.Poll}
 	for _, p := range cfg.Pools {
 		r.labels = append(r.labels, p.Labels)
 	}
@@ -265,7 +304,11 @@ func (r *Router) loads(ctx context.Context) ([]*Load, []Run) {
 	var runs []Run
 	if needsGitHubLoad(r.cfg.Pools) || r.cfg.Reroute.Enabled {
 		var err error
-		runs, err = r.activeRuns(ctx)
+		if r.gh.Low() {
+			err = fmt.Errorf("fewer than %d GitHub API calls left before the rate limit resets: load reads skipped, calls kept for writes", rateLimitReserve)
+		} else {
+			runs, err = r.activeRuns(ctx)
+		}
 		if err != nil {
 			r.fail("load", err)
 		} else {
@@ -301,15 +344,25 @@ func (r *Router) loads(ctx context.Context) ([]*Load, []Run) {
 }
 
 func (r *Router) activeRuns(ctx context.Context) ([]Run, error) {
-	repos, err := r.gh.VariableRepositories(ctx, r.cfg.Variable)
-	if err != nil {
-		return nil, fmt.Errorf("managed repositories: %w", err)
+	var repos []string
+	if r.cfg.Scope == scopeRepository {
+		r.mu.Lock()
+		repos = slices.Sorted(maps.Keys(r.repoValues))
+		r.mu.Unlock()
+	} else {
+		var err error
+		if repos, err = r.gh.VariableRepositories(ctx, r.cfg.Variable); err != nil {
+			return nil, fmt.Errorf("managed repositories: %w", err)
+		}
 	}
 	runs, err := r.gh.ActiveRuns(ctx, repos)
 	r.gh.PruneCache()
 	if err != nil {
 		return nil, err
 	}
+	r.mu.Lock()
+	r.passRepos, r.passRuns = len(repos), len(runs)
+	r.mu.Unlock()
 	return runs, nil
 }
 
@@ -328,6 +381,9 @@ func (r *Router) poolOf(v string) int {
 // that is no pool's (a hand edit, a pool removed from the list) starts on the fail-safe pool,
 // and the first tick writes it.
 func (r *Router) adopt(ctx context.Context) error {
+	if r.cfg.Scope == scopeRepository {
+		return r.adoptRepos(ctx)
+	}
 	v, err := r.gh.Variable(ctx, r.cfg.Variable)
 	if err != nil {
 		return err
@@ -346,7 +402,7 @@ func (r *Router) adopt(ctx context.Context) error {
 }
 
 func (r *Router) Tick(ctx context.Context) {
-	now := time.Now()
+	now := r.now()
 	r.mu.Lock()
 	r.lastTick = now
 	started := r.started
@@ -360,16 +416,27 @@ func (r *Router) Tick(ctx context.Context) {
 
 	loads, runs := r.loads(ctx)
 	r.mu.Lock()
+	r.decider.Hold = switchHold(r.managedRepos(), r.cfg.WritesPerHour)
 	before := r.decider.Current()
 	pool, reason := r.decider.Tick(now, loads)
 	r.lastLoads = loads
+	r.effPoll = effectivePoll(r.cfg.Poll, r.passRepos, r.passRuns, r.cfg.ReadsPerMinute)
 	known, knownAt := r.known, r.knownAt
 	r.mu.Unlock()
 	if pool != before {
 		r.log.Info("switching pool", "from", r.cfg.Pools[before].Name, "to", r.cfg.Pools[pool].Name, "reason", reason, "dry_run", r.cfg.DryRun)
 	}
+	if r.cfg.Scope == scopeRepository {
+		r.syncRepos(ctx, now, pool, before)
+	} else if !r.syncOrg(ctx, now, pool, known, knownAt) {
+		return
+	}
+	r.finishTick(ctx, now, runs, loads, pool)
+}
 
-	// Re-read now and then: a hand edit of the variable is put back to what the router decided.
+// syncOrg puts the organization variable at the pick: re-read now and then (a hand edit is put
+// back), written when it differs. false when the write failed.
+func (r *Router) syncOrg(ctx context.Context, now time.Time, pool int, known string, knownAt time.Time) bool {
 	if now.Sub(knownAt) >= r.cfg.VariableRefresh {
 		if v, err := r.gh.Variable(ctx, r.cfg.Variable); err != nil {
 			r.fail("variable", err)
@@ -385,17 +452,27 @@ func (r *Router) Tick(ctx context.Context) {
 	if known != want {
 		if r.cfg.DryRun {
 			r.log.Info("dry run: would set variable", "variable", r.cfg.Variable, "from", known, "to", want)
+		} else if !r.takeWrite(now, true) {
+			r.log.Warn("variable write budget spent: the variable lags the pick", "variable", r.cfg.Variable, "to", want)
+			return false
 		} else if err := r.gh.SetVariable(ctx, r.cfg.Variable, want); err != nil {
 			r.fail("variable", err)
-			return
+			return false
 		} else {
 			r.log.Info("set variable", "variable", r.cfg.Variable, "from", known, "to", want, "pool", r.cfg.Pools[pool].Name)
 		}
 		r.mu.Lock()
 		r.known, r.knownAt = want, now
 		r.switches[r.cfg.Pools[pool].Name]++
+		if !r.cfg.DryRun {
+			r.nWrites++
+		}
 		r.mu.Unlock()
 	}
+	return true
+}
+
+func (r *Router) finishTick(ctx context.Context, now time.Time, runs []Run, loads []*Load, pool int) {
 	all := true
 	for _, l := range loads {
 		all = all && l != nil
@@ -422,6 +499,10 @@ func (r *Router) Release(ctx context.Context) {
 		r.log.Error("shutdown with re-routed runs cancelled and not re-run: re-run them by hand (gh run rerun)", "runs", ids)
 	}
 	want := r.failSafe().Value
+	if started && !r.cfg.DryRun && r.cfg.Scope == scopeRepository {
+		r.releaseRepos(ctx)
+		return
+	}
 	if !started || known == want || r.cfg.DryRun {
 		return
 	}
@@ -447,6 +528,21 @@ func (r *Router) metrics(w http.ResponseWriter, _ *http.Request) {
 	}
 	gauge("runner_router_info", "Static configuration.")
 	fmt.Fprintf(w, "runner_router_info{variable=%q,fail_safe=%q,version=%q} 1\n", r.cfg.Variable, r.failSafe().Name, version)
+	gauge("runner_router_scope", "1 for the variable scope (VARIABLE_SCOPE).")
+	fmt.Fprintf(w, "runner_router_scope{scope=%q} 1\n", r.cfg.Scope)
+	managed := r.passRepos
+	if r.cfg.Scope == scopeRepository {
+		managed = len(r.repoValues)
+	}
+	gauge("runner_router_managed_repositories", "Repositories the router steers.")
+	fmt.Fprintf(w, "runner_router_managed_repositories %d\n", managed)
+	gauge("runner_router_repositories_lagging", "Managed repositories whose variable does not hold the pick yet (organization scope: the variable).")
+	fmt.Fprintf(w, "runner_router_repositories_lagging %d\n", r.lagging())
+	fmt.Fprintf(w, "# HELP runner_router_variable_writes_total Variable writes.\n# TYPE runner_router_variable_writes_total counter\nrunner_router_variable_writes_total %d\n", r.nWrites)
+	gauge("runner_router_effective_poll_seconds", "The poll interval, stretched so a load pass stays within READS_PER_MINUTE.")
+	fmt.Fprintf(w, "runner_router_effective_poll_seconds %g\n", r.effPoll.Seconds())
+	gauge("runner_router_switch_hold_seconds", "How long a move back up the pool list waits after a switch.")
+	fmt.Fprintf(w, "runner_router_switch_hold_seconds %g\n", r.decider.Hold.Seconds())
 	gauge("runner_router_dry_run", "1 when the router only logs what it would set.")
 	fmt.Fprintf(w, "runner_router_dry_run %d\n", b(r.cfg.DryRun))
 	cur := r.decider.Current()
@@ -498,7 +594,7 @@ func (r *Router) metrics(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprintf(w, "runner_router_pool_budget_seconds{pool=%q} %.0f\n", p.Name, p.DailyBudget.Seconds())
 		}
 	}
-	fmt.Fprintf(w, "# HELP runner_router_switches_total Variable changes, by the pool switched to.\n# TYPE runner_router_switches_total counter\n")
+	fmt.Fprintf(w, "# HELP runner_router_switches_total Variable changes (repository scope: pick changes), by the pool switched to.\n# TYPE runner_router_switches_total counter\n")
 	for _, p := range r.cfg.Pools {
 		fmt.Fprintf(w, "runner_router_switches_total{to=%q} %d\n", p.Name, r.switches[p.Name])
 	}
@@ -522,6 +618,12 @@ func (r *Router) metrics(w http.ResponseWriter, _ *http.Request) {
 	}
 	gauge("runner_router_reroute_pending_reruns", "Re-routed runs cancelled and not re-run yet.")
 	fmt.Fprintf(w, "runner_router_reroute_pending_reruns %d\n", len(r.rr.pending))
+	remaining, known, limited := r.gh.RateLimit()
+	if known {
+		gauge("runner_router_rate_limit_remaining", "GitHub API calls left before the rate limit resets (x-ratelimit-remaining of the last response).")
+		fmt.Fprintf(w, "runner_router_rate_limit_remaining %d\n", remaining)
+	}
+	fmt.Fprintf(w, "# HELP runner_router_rate_limited_total GitHub rate-limit responses; each pauses every GitHub call.\n# TYPE runner_router_rate_limited_total counter\nrunner_router_rate_limited_total %d\n", limited)
 	if !r.lastOK.IsZero() {
 		gauge("runner_router_last_success_timestamp_seconds", "Last tick that read every pool's load.")
 		fmt.Fprintf(w, "runner_router_last_success_timestamp_seconds %d\n", r.lastOK.Unix())
@@ -597,7 +699,7 @@ func main() {
 		log.Error("credentials", "err", err)
 		os.Exit(2)
 	}
-	gh := &GitHub{API: cfg.API, Org: cfg.Org, Tokens: ts, HTTP: h}
+	gh := &GitHub{API: cfg.API, Org: cfg.Org, Tokens: ts, HTTP: h, Log: log}
 	r := NewRouter(cfg, gh, h, log)
 
 	mux := http.NewServeMux()
@@ -617,22 +719,27 @@ func main() {
 	for i, p := range cfg.Pools {
 		names[i] = p.Name
 	}
-	log.Info("runner-router started", "version", version, "org", cfg.Org, "variable", cfg.Variable,
+	log.Info("runner-router started", "version", version, "org", cfg.Org, "variable", cfg.Variable, "scope", cfg.Scope,
 		"pools", strings.Join(names, " -> "), "fail_safe", r.failSafe().Name, "min_free", cfg.Decide.MinFree,
 		"reroute", cfg.Reroute.Enabled, "reroute_events", strings.Join(cfg.Reroute.Events, ","), "dry_run", cfg.DryRun)
 
 	ticker := time.NewTicker(cfg.Poll)
 	defer ticker.Stop()
-	// A tick may outlast a short poll interval (many repositories, a slow API); the ticker then
-	// fires again right after it.
-	tickTimeout := max(cfg.Poll, 30*time.Second)
-	if cfg.Reroute.Enabled {
-		tickTimeout += cfg.Reroute.CancelWait
-	}
 	for {
+		// The next tick starts a poll interval after this one ends; the timeout grows with the
+		// stretched interval (many repositories).
+		r.mu.Lock()
+		tickTimeout := max(r.effPoll, 30*time.Second)
+		r.mu.Unlock()
+		if cfg.Reroute.Enabled {
+			tickTimeout += cfg.Reroute.CancelWait
+		}
 		tickCtx, cancel := context.WithTimeout(ctx, tickTimeout)
 		r.Tick(tickCtx)
 		cancel()
+		r.mu.Lock()
+		ticker.Reset(r.effPoll)
+		r.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)

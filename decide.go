@@ -55,6 +55,12 @@ type Decider struct {
 	current int
 	pools   []poolState
 
+	// Hold is how long after a switch a move back up the list, to a more preferred pool, waits:
+	// a switch costs one write per managed repository. Leaving a pool that no longer qualifies
+	// is never held. 0 = no hold.
+	Hold       time.Duration
+	switchedAt time.Time
+
 	blindSince time.Time
 	budgetDay  string
 	lastTick   time.Time
@@ -134,14 +140,16 @@ func describe(name string, l *Load) string {
 	return fmt.Sprintf("%s %d/%d jobs (%d queued, %d running, %d free)", name, l.Assigned, l.Capacity, l.Queued, l.Running, l.Free())
 }
 
+// qualifies reports whether pool k may be picked: load data, eligible, at least MinFree free.
+func (d *Decider) qualifies(k int, now time.Time, loads []*Load) bool {
+	return k < len(loads) && loads[k] != nil && d.ineligible(k, now) == "" && loads[k].Free() >= d.cfg.MinFree
+}
+
 // pick is the first eligible pool, in list order, that has load data and at least MinFree free
 // slots; -1 when none has. A pool without data is never picked.
 func (d *Decider) pick(now time.Time, loads []*Load) int {
-	for k := 0; k < len(d.cfg.Pools) && k < len(loads); k++ {
-		if loads[k] == nil || d.ineligible(k, now) != "" {
-			continue
-		}
-		if loads[k].Free() >= d.cfg.MinFree {
+	for k := range d.cfg.Pools {
+		if d.qualifies(k, now, loads) {
 			return k
 		}
 	}
@@ -149,7 +157,7 @@ func (d *Decider) pick(now time.Time, loads []*Load) int {
 }
 
 func (d *Decider) switchTo(i int) int {
-	d.current = i
+	d.current, d.switchedAt = i, d.lastTick
 	return i
 }
 
@@ -179,6 +187,9 @@ func (d *Decider) Tick(now time.Time, loads []*Load) (int, string) {
 	if k := d.pick(now, loads); k >= 0 {
 		if k == i {
 			return i, ""
+		}
+		if k < i && d.qualifies(i, now, loads) && now.Sub(d.switchedAt) < d.Hold {
+			return i, "" // back up the list only after the hold
 		}
 		d.switchTo(k)
 		return k, fmt.Sprintf("%s, the first pool with %d free", describe(name(k), loads[k]), d.cfg.MinFree)

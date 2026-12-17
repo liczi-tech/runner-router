@@ -42,6 +42,13 @@ type fakeGitHub struct {
 	// re-read): what happened between the poll and the cancel.
 	beforeGuard map[int64]func(*Run)
 	runGetINM   []string // If-None-Match of single-run GETs, and of jobs GETs after one
+
+	// Repository scope: the repositories the credentials see, their variable (absent: none).
+	allRepos    []string
+	archived    map[string]bool
+	repoVars    map[string]string
+	repoPatches []string       // "repo=value"
+	patchFails  map[string]int // repo -> PATCHes that fail before one succeeds
 }
 
 func (f *fakeGitHub) run(id int64) *Run {
@@ -102,6 +109,37 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 				rs = append(rs, map[string]string{"name": n})
 			}
 			etagged(map[string]any{"total_count": len(rs), "repositories": rs})
+		case p == "/orgs/Org/repos" || p == "/installation/repositories":
+			rs := []map[string]any{}
+			for _, n := range f.allRepos {
+				rs = append(rs, map[string]any{"name": n, "archived": f.archived[n]})
+			}
+			if r.URL.Query().Get("page") != "1" {
+				rs = []map[string]any{}
+			}
+			if p == "/orgs/Org/repos" {
+				etagged(rs)
+			} else {
+				etagged(map[string]any{"total_count": len(f.allRepos), "repositories": rs})
+			}
+		case strings.HasPrefix(p, "/repos/Org/") && strings.HasSuffix(p, "/actions/variables"):
+			vs := []map[string]string{{"name": "DEPLOY_ENABLED", "value": "true"}}
+			if v, ok := f.repoVars[strings.Split(p, "/")[3]]; ok {
+				vs = append(vs, map[string]string{"name": "RUNS_ON", "value": v})
+			}
+			etagged(map[string]any{"total_count": len(vs), "variables": vs})
+		case strings.HasPrefix(p, "/repos/Org/") && strings.HasSuffix(p, "/actions/variables/RUNS_ON") && r.Method == http.MethodPatch:
+			repo := strings.Split(p, "/")[3]
+			if f.patchFails[repo] > 0 {
+				f.patchFails[repo]--
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			var body map[string]string
+			json.NewDecoder(r.Body).Decode(&body)
+			f.repoVars[repo] = body["value"]
+			f.repoPatches = append(f.repoPatches, repo+"="+body["value"])
+			w.WriteHeader(http.StatusNoContent)
 		case strings.HasPrefix(p, "/repos/Org/") && strings.HasSuffix(p, "/actions/runs"):
 			repo := strings.Split(p, "/")[3]
 			status := r.URL.Query().Get("status")
@@ -156,6 +194,9 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 				f.rerunValue = map[int64]string{}
 			}
 			f.rerunValue[id] = f.value
+			if f.repoVars != nil {
+				f.rerunValue[id] = f.repoVars[parts[3]]
+			}
 			run.Status, run.RunAttempt = "queued", run.RunAttempt+1
 			w.WriteHeader(http.StatusCreated)
 		case strings.HasPrefix(p, "/repos/Org/") && r.Method == http.MethodGet && len(strings.Split(p, "/")) == 7:

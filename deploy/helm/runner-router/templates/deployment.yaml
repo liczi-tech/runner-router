@@ -68,6 +68,12 @@ spec:
               value: {{ .Values.pollInterval | quote }}
             - name: VARIABLE_REFRESH
               value: {{ .Values.variableRefresh | quote }}
+            - name: VARIABLE_SCOPE
+              value: {{ .Values.variableScope | quote }}
+            - name: VARIABLE_WRITES_PER_HOUR
+              value: {{ .Values.variableWritesPerHour | quote }}
+            - name: READS_PER_MINUTE
+              value: {{ .Values.readsPerMinute | quote }}
             - name: DRY_RUN
               value: {{ .Values.dryRun | quote }}
             - name: REROUTE

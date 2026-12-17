@@ -48,6 +48,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- range .Values.pools }}{{ $names = append $names .name }}{{ end -}}
 {{- if not (has .Values.failSafePool $names) }}{{ fail (printf "failSafePool %q is not a pool name" .Values.failSafePool) }}{{ end -}}
 {{- if not (has .Values.github.auth (list "app" "token")) }}{{ fail "github.auth must be app or token" }}{{ end -}}
+{{- if not (has .Values.variableScope (list "organization" "repository")) }}{{ fail "variableScope must be organization or repository" }}{{ end -}}
 {{- if not .Values.github.existingSecret -}}
 {{- if eq .Values.github.auth "app" -}}
 {{- if not (and .Values.github.app.id .Values.github.app.installationId .Values.github.app.privateKey) }}{{ fail "set github.existingSecret, or github.app.id, installationId and privateKey" }}{{ end -}}

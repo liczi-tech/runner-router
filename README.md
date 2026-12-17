@@ -136,6 +136,8 @@ Details: [how it works](docs/how-it-works.md).
 
 - An organization with self-hosted runners (ARC, VMs, bare metal, a borrowed server) that wants
   overflow instead of queues.
+- GitHub Free organizations with private repositories: `VARIABLE_SCOPE=repository` steers one
+  variable per repository, since organization variables don't reach them on Free.
 - A team that wants to spend included GitHub minutes first and fall back to its own runners, or
   the other way round.
 - Teams that keep the CI control plane in-house for compliance reasons (NIS2, ISO 27001): no
@@ -143,9 +145,6 @@ Details: [how it works](docs/how-it-works.md).
 
 **Not a fit, or not yet:**
 
-- **GitHub Free organizations with private repositories:** organization variables are not
-  available to private repositories on the Free plan. Public repositories, Team and Enterprise
-  work.
 - **Per-job placement.** The router steers whole runs, organization-wide: every job of a run
   lands on the pool the variable named when the run was created. A burst of runs created
   between two polls (15 s) can overshoot a pool by a few jobs.

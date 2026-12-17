@@ -36,6 +36,14 @@ spec:
           annotations:
             summary: runner-router cannot read the runner pools' load
             description: No tick has read every pool's load for 10 minutes; after BLIND_AFTER the router falls back to the fail-safe pool. Check its logs (GitHub API errors, rate limit).
+        - alert: RunnerRouterRepositoriesLagging
+          expr: max(runner_router_repositories_lagging) > 0
+          for: {{ .Values.prometheusRule.laggingFor }}
+          labels:
+            severity: warning
+          annotations:
+            summary: Managed repositories have not held the pick for {{ .Values.prometheusRule.laggingFor }}
+            description: Variable writes fail or the write budget (VARIABLE_WRITES_PER_HOUR) is spent, so runs in those repositories go to the previous pool. Check runner_router_errors_total{op="variable"} and the logs.
         - alert: RunnerRouterRerunFailed
           expr: increase(runner_router_reroute_rerun_failed_total[1h]) > 0
           labels:

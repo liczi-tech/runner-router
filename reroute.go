@@ -205,8 +205,14 @@ func (r *Router) reroute(ctx context.Context, now time.Time, runs []Run, loads [
 
 	moves := PlanReroutes(cfg, now, runs, r.labels, r.hosted, loads, target, eligible, func(run Run) bool {
 		r.mu.Lock()
-		defer r.mu.Unlock()
-		return r.rr.decided[run.ID]
+		decided := r.rr.decided[run.ID]
+		r.mu.Unlock()
+		if decided || r.cfg.Scope != scopeRepository {
+			return decided
+		}
+		// A re-run reads its own repository's variable: wait until it holds the target's value.
+		v, ok, err := r.gh.repoVariable(ctx, run.Repo, r.cfg.Variable)
+		return err != nil || !ok || v != r.cfg.Pools[target].Value
 	})
 	if len(moves) == 0 {
 		return

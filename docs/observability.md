@@ -36,7 +36,15 @@ Router-wide:
 | `runner_router_info{variable,fail_safe,version}` | gauge | static configuration |
 | `runner_router_dry_run` | gauge | 1 in dry-run mode |
 | `runner_router_min_free` | gauge | `MIN_FREE` |
-| `runner_router_switches_total{to}` | counter | variable changes, by the pool switched to |
+| `runner_router_switches_total{to}` | counter | variable changes (repository scope: pick changes), by the pool switched to |
+| `runner_router_scope{scope}` | gauge | `VARIABLE_SCOPE` |
+| `runner_router_managed_repositories` | gauge | repositories the router steers |
+| `runner_router_repositories_lagging` | gauge | managed repositories not holding the pick yet (organization scope: 1 while the variable doesn't) |
+| `runner_router_variable_writes_total` | counter | variable writes |
+| `runner_router_rate_limit_remaining` | gauge | `x-ratelimit-remaining` of the last answer |
+| `runner_router_rate_limited_total` | counter | rate-limit answers obeyed (a pause) |
+| `runner_router_effective_poll_seconds` | gauge | the poll interval in use (stretched by `READS_PER_MINUTE`) |
+| `runner_router_switch_hold_seconds` | gauge | how long a move back up the list waits after a switch |
 | `runner_router_errors_total{op}` | counter | failed steps: `load`, `variable`, `reroute` |
 | `runner_router_last_success_timestamp_seconds` | gauge | last tick that read every pool's load |
 | `runner_router_reroute_enabled` | gauge | 1 while re-routing is on |
@@ -66,6 +74,9 @@ groups:
         expr: time() - runner_router_last_success_timestamp_seconds > 600
               or absent(runner_router_last_success_timestamp_seconds)
         for: 10m
+      - alert: RunnerRouterRepositoriesLagging   # writes fail or the write budget is spent
+        expr: max(runner_router_repositories_lagging) > 0
+        for: 30m
       - alert: RunnerRouterRerunFailed           # a run left cancelled: re-run it by hand
         expr: increase(runner_router_reroute_rerun_failed_total[1h]) > 0
 ```
@@ -77,7 +88,10 @@ JSON lines on stdout (`log/slog`). The ones worth knowing:
 | `msg` | Meaning |
 | --- | --- |
 | `runner-router started` | the configuration it runs with |
-| `adopted variable` | the value it found at start, and the pool it starts on |
+| `adopted variable` / `adopted repository variables` | the value(s) it found at start, and the pool it starts on |
+| `repository opted in` / `repository opted out` | repository scope: a repository gained or lost the variable |
+| `repositories lag the pick` | repository scope: writes that failed or wait for the budget, by repository |
+| `GitHub rate limit: pausing every GitHub call` / `GitHub rate-limit pause ended` | a rate-limit answer, why and until when |
 | `switching pool` | `from`, `to` and a `reason` such as `onprem 4/6 jobs (0 queued, 4 running, 2 free), the first pool with 2 free` |
 | `set variable` / `dry run: would set variable` | the write (or the write it would do) |
 | `router step failed` | `op` and `err`: a GitHub or listener read or write failed |

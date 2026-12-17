@@ -108,6 +108,9 @@ spends money unattended. Pick the pool you control and trust, even if it's slow.
 - **Start:** the router reads the variable. If the value is one of the pools', it starts there
   (a router restarted on GitHub-hosted keeps charging that pool's budget). If not (a hand edit,
   a pool removed from the list), it starts on the fail-safe pool and the first tick writes it.
+  Repository scope: it starts on the pool most managed repositories hold.
+- **Managed repositories:** organization scope, those on the variable's repository list
+  (visibility `selected`); repository scope, those the credentials see that have the variable.
 - **Shutdown (SIGTERM/SIGINT):** the router sets the variable to the fail-safe pool, then exits.
   Give it 30 s (`stop_grace_period`, `terminationGracePeriodSeconds`). In dry-run mode it writes
   nothing.
@@ -123,8 +126,45 @@ spends money unattended. Pick the pool you control and trust, even if it's slow.
 
 ## What it costs in API calls
 
-Per tick: one call for the variable's repository list, two per managed repository (queued and
-in-progress runs), and one per active run for its jobs. Most answers are `304 Not Modified` and
-don't count against the rate limit. A GitHub App installation gets at least 5,000 requests per
-hour. With many busy repositories, raise `POLL_INTERVAL` and watch
-`runner_router_errors_total{op="load"}`.
+Per tick: one call for the variable's repository list (organization scope), two per managed
+repository (queued and in-progress runs), and one per active run for its jobs. Most answers are
+`304 Not Modified` and don't count against the rate limit. A GitHub App installation gets at
+least 5,000 requests per hour. Repository scope adds, every `VARIABLE_REFRESH`, one list of the
+installation's repositories and one variable list per repository (ETag-cached).
+
+### Rate limits
+
+The router obeys GitHub's answers: a `403`/`429` with `retry-after`, or with
+`x-ratelimit-remaining: 0`, pauses **every** call until the time GitHub gives
+(`retry-after` seconds, else `x-ratelimit-reset`); a secondary limit without either waits 1
+minute, doubling up to 64 minutes. A `403` for a missing permission is an error, not a pause. While
+fewer than 100 requests remain, load reads are skipped, so the blind rule decides, and the
+writes that keep the variable right still go through. `runner_router_rate_limit_remaining` and
+`runner_router_rate_limited_total` show it.
+
+### API budget
+
+A switch costs one write per managed repository (N; 1 in organization scope). GitHub allows 500
+variable writes an hour and 80 a minute; the router keeps to `VARIABLE_WRITES_PER_HOUR` (400)
+and 60 a minute, and a write over the budget waits for the next poll
+(`runner_router_repositories_lagging`). The reset on shutdown ignores the hourly budget and
+uses GitHub's 80 a minute; above 80 managed repositories it is partial, and the log names the
+repositories to set by hand. A rate-limit pause spends no budget.
+
+- **Hold:** a move *back up* the list waits N × 3600 / `VARIABLE_WRITES_PER_HOUR` seconds after
+  the last switch, so moves back up spend at most the hourly budget. A move down (the pool is full, stalled,
+  out of budget or past `until`) never waits.
+- **Read pacing:** the poll interval stretches to (2 × N + active runs) / `READS_PER_MINUTE`
+  minutes when that is longer than `POLL_INTERVAL`.
+
+| Managed repositories | Writes per switch | Hold | Poll (≈5 active runs, 15 s set) |
+| --- | --- | --- | --- |
+| 1 | 1 | 9 s | 15 s |
+| 10 | 10 | 1.5 min | 15 s |
+| 20 | 20 | 3 min | 15 s |
+| 50 | 50 | 7.5 min | 15 s |
+| 100 | 100 | 15 min | 21 s |
+| 300 | 300 (5 min at 60/min) | 45 min | 61 s |
+
+With `runner_router_effective_poll_seconds` and `runner_router_switch_hold_seconds` you see the
+values in use.

@@ -6,6 +6,22 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `VARIABLE_SCOPE=repository`: one repository variable per repository, for GitHub Free
+  organizations with private repositories. Every repository the credentials see that has the
+  variable is managed; the token asks for repository *Variables* only.
+- API budget: `VARIABLE_WRITES_PER_HOUR` (400) and 60 writes a minute, a hold on moves back up
+  the list, and `READS_PER_MINUTE` (600) read pacing.
+- Metrics `runner_router_scope`, `_managed_repositories`, `_repositories_lagging`,
+  `_variable_writes_total`, `_rate_limit_remaining`, `_rate_limited_total`,
+  `_effective_poll_seconds`, `_switch_hold_seconds`; Helm alert `RunnerRouterRepositoriesLagging`.
+
+### Changed
+
+- GitHub rate-limit answers pause every call until GitHub's time; load reads are skipped while
+  fewer than 100 requests remain.
+
 ## [0.1.0] - 2026-12-17
 
 First public release.

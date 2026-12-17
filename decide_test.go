@@ -274,3 +274,72 @@ func TestTwoPoolLists(t *testing.T) {
 		t.Fatalf("GitHub-hosted first with 2 free: want ubuntu-latest, got %s", name(cfg, p))
 	}
 }
+
+// After a switch, a move back up the list waits for the hold; a move off a full pool does not.
+func TestHoldDelaysOnlyMovesBackUp(t *testing.T) {
+	d := NewDecider(chainCfg, borrowed)
+	d.Hold = 90 * time.Second
+	if p, _ := d.Tick(at(0), chain(9, 2, 0)); p != onprem {
+		t.Fatalf("borrowed-ci with 1 free: the move off it is immediate, got %s", name(chainCfg, p))
+	}
+	for _, s := range []int{15, 89} {
+		if p, _ := d.Tick(at(s), chain(8, 2, 0)); p != onprem {
+			t.Fatalf("%ds after the switch: the move back up to borrowed-ci waits for the hold, got %s", s, name(chainCfg, p))
+		}
+	}
+	if p, why := d.Tick(at(90), chain(8, 2, 0)); p != borrowed || why == "" {
+		t.Fatalf("after the hold the runs go back up to borrowed-ci, got %s", name(chainCfg, p))
+	}
+	// Down the list again, at once, and the hold starts over.
+	if p, _ := d.Tick(at(95), chain(10, 6, 0)); p != gh {
+		t.Fatalf("borrowed-ci and onprem-ci full: ubuntu-latest at once, got %s", name(chainCfg, p))
+	}
+	if p, _ := d.Tick(at(110), chain(10, 2, 0)); p != gh {
+		t.Fatalf("15 s after the switch onprem-ci must wait for the hold, got %s", name(chainCfg, p))
+	}
+}
+
+// A current pool that must be left (past its end, out of budget, stalled, blind) is left at
+// once, even for a pool further up the list during the hold.
+func TestForcedMovesIgnoreHold(t *testing.T) {
+	held := func(cfg DecideConfig, first []*Load, want int) *Decider {
+		t.Helper()
+		d := NewDecider(cfg, borrowed)
+		d.Hold = time.Hour
+		if p, _ := d.Tick(at(0), first); p != want {
+			t.Fatalf("setup: want %s, got %s", name(cfg, want), name(cfg, p))
+		}
+		return d
+	}
+	until := chainCfg
+	until.Pools = []PoolRule{{Name: "borrowed-ci"}, {Name: "onprem-ci", Until: at(60)}, chainCfg.Pools[gh]}
+	d := held(until, chain(10, 0, 0), onprem)
+	if p, _ := d.Tick(at(60), chain(0, 0, 0)); p != borrowed {
+		t.Fatalf("onprem-ci past its end: back up to borrowed-ci despite the hold, got %s", name(until, p))
+	}
+
+	budget := chainCfg
+	budget.Pools = []PoolRule{chainCfg.Pools[borrowed], chainCfg.Pools[onprem], {Name: "ubuntu-latest", DailyBudget: time.Minute}}
+	d = held(budget, chain(10, 6, 0), gh)
+	if p, _ := d.Tick(at(61), chain(0, 6, 0)); p != borrowed {
+		t.Fatalf("ubuntu-latest out of budget: back up to borrowed-ci despite the hold, got %s", name(budget, p))
+	}
+
+	d = held(chainCfg, chain(10, 0, 0), onprem)
+	stuck := &Load{Assigned: 1, Queued: 1, Capacity: 6}
+	d.Tick(at(15), []*Load{load(10, 10), stuck, load(0, 20)})
+	if p, _ := d.Tick(at(15+300), []*Load{load(0, 10), stuck, load(0, 20)}); p != borrowed {
+		t.Fatalf("onprem-ci stalled: back up to borrowed-ci despite the hold, got %s", name(chainCfg, p))
+	}
+
+	d = held(chainCfg, chain(10, 0, 0), onprem)
+	if p, _ := d.Tick(at(15), []*Load{load(0, 10), nil, load(0, 20)}); p != borrowed {
+		t.Fatalf("onprem-ci unreadable: back up to borrowed-ci despite the hold, got %s", name(chainCfg, p))
+	}
+
+	d = held(chainCfg, chain(10, 6, 0), gh)
+	d.Tick(at(15), []*Load{nil, nil, nil})
+	if p, _ := d.Tick(at(15+300), []*Load{nil, nil, nil}); p != onprem {
+		t.Fatalf("blind for BLIND_AFTER: up to the fail-safe pool despite the hold, got %s", name(chainCfg, p))
+	}
+}

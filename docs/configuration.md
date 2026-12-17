@@ -11,12 +11,15 @@ refuses to run on any error, naming each one.
 | `GITHUB_ORG` | required | the organization whose variable the router steers |
 | `POOLS` / `POOLS_FILE` | one required | the pool list (below): inline JSON, or a path to a JSON file |
 | `FAIL_SAFE_POOL` | required | a pool's `name`; must have neither `until` nor `dailyBudget` |
-| `VARIABLE_NAME` | `RUNS_ON` | the organization variable, visibility `selected` |
+| `VARIABLE_NAME` | `RUNS_ON` | the variable: an organization variable with visibility `selected`, or (repository scope) each managed repository's variable |
+| `VARIABLE_SCOPE` | `organization` | `organization`: one organization variable; `repository`: one variable per repository, for GitHub Free with private repositories (see [github-app.md](github-app.md)) |
 | `MIN_FREE` | `2` | free slots a pool needs to be picked (at least 1) |
 | `STALL_AFTER` | `5m` | jobs queued and none running this long: the pool is skipped; `0` disables |
 | `BLIND_AFTER` | `5m` | how long without the current pool's load before falling back to the fail-safe pool |
 | `POLL_INTERVAL` | `15s` | at least `1s` |
-| `VARIABLE_REFRESH` | `5m` | how often the variable is re-read (a hand edit is put back) |
+| `VARIABLE_REFRESH` | `5m` | how often the variable is re-read (a hand edit is put back; repository scope: repositories that gained or lost the variable are picked up) |
+| `VARIABLE_WRITES_PER_HOUR` | `400` | variable writes per hour at most (GitHub allows 500); also sets the hold, see [how-it-works.md](how-it-works.md#api-budget) |
+| `READS_PER_MINUTE` | `600` | the poll interval stretches so a load pass stays within this (GitHub allows 900) |
 | `DRY_RUN` | `false` | `true`: log every decision, write nothing, cancel nothing |
 | `REROUTE` | `false` | `true`: re-route waiting runs, see [rerouting.md](rerouting.md) |
 | `REROUTE_EVENTS` | `pull_request` | comma-separated run events that may be re-routed |
