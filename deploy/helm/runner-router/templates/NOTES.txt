@@ -1,0 +1,12 @@
+runner-router steers the organization variable {{ .Values.github.variable }} of {{ .Values.github.org }}.
+Pools, most preferred first: {{ range $i, $p := .Values.pools }}{{ if $i }} -> {{ end }}{{ $p.name }}{{ end }}
+Fail-safe pool: {{ .Values.failSafePool }}{{ if .Values.dryRun }}
+DRY RUN: the router logs what it would set and writes nothing. Set dryRun=false once the logs look right.{{ end }}{{ if .Values.reroute.enabled }}
+Re-routing of stuck runs is ON (events: {{ .Values.reroute.events }}): the GitHub App needs Actions: Read and write.{{ end }}
+
+Follow its decisions:
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "runner-router.fullname" . }} -f
+
+Metrics:
+  kubectl -n {{ .Release.Namespace }} port-forward deploy/{{ include "runner-router.fullname" . }} 8080
+  curl -s localhost:8080/metrics | grep '^runner_router_pool'

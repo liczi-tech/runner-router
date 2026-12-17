@@ -1,0 +1,27 @@
+# Used by CI (helm lint/template, kubeconform) and the kind/k3s smoke test.
+github:
+  org: example-org
+  existingSecret: runner-router-github-app
+pools:
+  - name: onprem
+    value: '"onprem-ci"'
+    capacity: 6
+  - name: github
+    value: '"ubuntu-latest"'
+    capacity: 20
+    githubHosted: true
+    dailyBudget: 4h
+failSafePool: onprem
+dryRun: true
+reroute:
+  enabled: true
+serviceMonitor:
+  enabled: true
+prometheusRule:
+  enabled: true
+networkPolicy:
+  enabled: true
+  metricsFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring

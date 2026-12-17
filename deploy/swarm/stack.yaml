@@ -1,0 +1,88 @@
+# runner-router as a Docker Swarm stack.
+#
+#   docker secret create runner-router-github-app-key /path/to/app-key.pem
+#   export GITHUB_ORG=your-org GITHUB_APP_ID=123456 GITHUB_APP_INSTALLATION_ID=7890123 \
+#          FAIL_SAFE_POOL=onprem POOLS_REVISION=1
+#   docker stack deploy -c stack.yaml runner-router
+#
+# Swarm configs are immutable: after editing pools.json, bump POOLS_REVISION so the stack
+# creates a new config and rolls the service. See docs/deploy-swarm.md.
+
+services:
+  runner-router:
+    image: ${RUNNER_ROUTER_IMAGE:-docker.io/liczitech/runner-router:0.1.0}
+    environment:
+      GITHUB_ORG: ${GITHUB_ORG:?set GITHUB_ORG}
+      GITHUB_API_URL: ${GITHUB_API_URL:-https://api.github.com}
+      VARIABLE_NAME: ${VARIABLE_NAME:-RUNS_ON}
+      FAIL_SAFE_POOL: ${FAIL_SAFE_POOL:?set FAIL_SAFE_POOL}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:?set GITHUB_APP_ID}
+      GITHUB_APP_INSTALLATION_ID: ${GITHUB_APP_INSTALLATION_ID:?set GITHUB_APP_INSTALLATION_ID}
+      GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github_app_private_key
+      POOLS_FILE: /etc/runner-router/pools.json
+      DRY_RUN: ${DRY_RUN:-true}
+      MIN_FREE: ${MIN_FREE:-2}
+      STALL_AFTER: ${STALL_AFTER:-5m}
+      BLIND_AFTER: ${BLIND_AFTER:-5m}
+      POLL_INTERVAL: ${POLL_INTERVAL:-15s}
+      REROUTE: ${REROUTE:-false}
+      REROUTE_EVENTS: ${REROUTE_EVENTS:-pull_request}
+      # Below the memory limit, so the Go GC works harder before an OOM kill.
+      GOMEMLIMIT: 100MiB
+    configs:
+      - source: pools
+        target: /etc/runner-router/pools.json
+        uid: "65532"
+        gid: "65532"
+        mode: 0440
+    secrets:
+      - source: github_app_private_key
+        target: github_app_private_key
+        uid: "65532"
+        gid: "65532"
+        mode: 0400
+    read_only: true
+    cap_drop: [ALL]
+    # On SIGTERM the router points the variable at the fail-safe pool before exiting.
+    stop_grace_period: 30s
+    networks: [runner-router]
+    deploy:
+      # Exactly one task: two routers would both write the variable. stop-first keeps an
+      # update from running the old and the new task side by side.
+      replicas: 1
+      update_config:
+        parallelism: 1
+        order: stop-first
+        failure_action: rollback
+        monitor: 60s
+      rollback_config:
+        order: stop-first
+      restart_policy:
+        condition: any
+        delay: 10s
+      resources:
+        limits:
+          memory: 128M
+        reservations:
+          memory: 64M
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  # Attach Prometheus to this network to scrape http://runner-router:8080/metrics.
+  runner-router:
+    driver: overlay
+    attachable: true
+
+configs:
+  pools:
+    name: runner-router-pools-${POOLS_REVISION:-1}
+    file: ./pools.json
+
+secrets:
+  github_app_private_key:
+    external: true
+    name: ${GITHUB_APP_KEY_SECRET:-runner-router-github-app-key}

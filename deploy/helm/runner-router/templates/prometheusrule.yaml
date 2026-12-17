@@ -1,0 +1,46 @@
+{{- if .Values.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "runner-router.fullname" . }}
+  labels:
+    {{- include "runner-router.labels" . | nindent 4 }}
+    {{- with .Values.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: runner-router
+      rules:
+        - alert: RunnerRouterOnGitHubHosted
+          expr: max(runner_router_pool{github_hosted="true"}) == 1
+          for: {{ .Values.prometheusRule.githubHostedFor }}
+          labels:
+            severity: warning
+          annotations:
+            summary: New CI runs have gone to GitHub-hosted runners for {{ .Values.prometheusRule.githubHostedFor }}
+            description: Every self-hosted pool before the GitHub-hosted one has been full or skipped. Check runner_router_pool_eligible and the pools' runners before raising capacity.
+        - alert: RunnerRouterPoolStalled
+          expr: max by (pool) (runner_router_pool_stalled) == 1
+          for: {{ .Values.prometheusRule.stalledFor }}
+          labels:
+            severity: warning
+          annotations:
+            summary: Runner pool {{`{{ $labels.pool }}`}} takes no jobs
+            description: The pool has had jobs queued and none running, so runner-router sends new runs elsewhere. Check the pool's runners.
+        - alert: RunnerRouterBlind
+          expr: time() - runner_router_last_success_timestamp_seconds > 600 or absent(runner_router_last_success_timestamp_seconds)
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: runner-router cannot read the runner pools' load
+            description: No tick has read every pool's load for 10 minutes; after BLIND_AFTER the router falls back to the fail-safe pool. Check its logs (GitHub API errors, rate limit).
+        - alert: RunnerRouterRerunFailed
+          expr: increase(runner_router_reroute_rerun_failed_total[1h]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: runner-router left a re-routed run cancelled
+            description: Every re-run try of a run the router cancelled failed. Its logs name the run; re-run it by hand (gh run rerun).
+{{- end }}

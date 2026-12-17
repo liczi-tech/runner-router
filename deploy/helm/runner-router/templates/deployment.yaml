@@ -1,0 +1,159 @@
+# One replica, replaced rather than rolled: two routers would both write the variable.
+# No ServiceAccount token: the router talks to GitHub (and ARC listeners), never to Kubernetes.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "runner-router.fullname" . }}
+  labels:
+    {{- include "runner-router.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "runner-router.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/pools: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if not .Values.github.existingSecret }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "runner-router.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: runner-router
+          image: {{ include "runner-router.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: GITHUB_ORG
+              value: {{ .Values.github.org | quote }}
+            - name: VARIABLE_NAME
+              value: {{ .Values.github.variable | quote }}
+            - name: GITHUB_API_URL
+              value: {{ .Values.github.apiUrl | quote }}
+            - name: POOLS_FILE
+              value: /etc/runner-router/pools.json
+            - name: FAIL_SAFE_POOL
+              value: {{ .Values.failSafePool | quote }}
+            - name: MIN_FREE
+              value: {{ .Values.minFree | quote }}
+            - name: STALL_AFTER
+              value: {{ .Values.stallAfter | quote }}
+            - name: BLIND_AFTER
+              value: {{ .Values.blindAfter | quote }}
+            - name: POLL_INTERVAL
+              value: {{ .Values.pollInterval | quote }}
+            - name: VARIABLE_REFRESH
+              value: {{ .Values.variableRefresh | quote }}
+            - name: DRY_RUN
+              value: {{ .Values.dryRun | quote }}
+            - name: REROUTE
+              value: {{ .Values.reroute.enabled | quote }}
+            {{- with .Values.goMemLimit }}
+            - name: GOMEMLIMIT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.reroute.enabled }}
+            - name: REROUTE_EVENTS
+              value: {{ .Values.reroute.events | quote }}
+            - name: REROUTE_AFTER
+              value: {{ .Values.reroute.after | quote }}
+            - name: REROUTE_PER_POLL
+              value: {{ .Values.reroute.perPoll | quote }}
+            {{- end }}
+            {{- if eq .Values.github.auth "app" }}
+            - name: GITHUB_APP_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "runner-router.secretName" . }}
+                  key: {{ .Values.github.secretKeys.appId }}
+            - name: GITHUB_APP_INSTALLATION_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "runner-router.secretName" . }}
+                  key: {{ .Values.github.secretKeys.installationId }}
+            - name: GITHUB_APP_PRIVATE_KEY_FILE
+              value: /var/run/runner-router/{{ .Values.github.secretKeys.privateKey }}
+            {{- else }}
+            - name: GITHUB_TOKEN_FILE
+              value: /var/run/runner-router/{{ .Values.github.secretKeys.token }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: pools
+              mountPath: /etc/runner-router
+              readOnly: true
+            - name: credentials
+              mountPath: /var/run/runner-router
+              readOnly: true
+      volumes:
+        - name: pools
+          configMap:
+            name: {{ include "runner-router.fullname" . }}
+        - name: credentials
+          secret:
+            secretName: {{ include "runner-router.secretName" . }}
+            defaultMode: 0440
+            items:
+              {{- if eq .Values.github.auth "app" }}
+              - key: {{ .Values.github.secretKeys.privateKey }}
+                path: {{ .Values.github.secretKeys.privateKey }}
+              {{- else }}
+              - key: {{ .Values.github.secretKeys.token }}
+                path: {{ .Values.github.secretKeys.token }}
+              {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

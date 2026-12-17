@@ -1,0 +1,188 @@
+name: release
+
+# A version tag (v1.2.3) publishes:
+#   - the multi-platform image (linux/amd64, linux/arm64) to Docker Hub, with SBOM and SLSA
+#     provenance, signed with cosign (keyless, GitHub OIDC); tags 1.2.3, 1.2, 1, latest and
+#     sha-<commit> (pre-releases such as v1.3.0-rc.1 get only their own tag and sha-<commit>);
+#   - optionally the same image to GHCR (repository variable PUBLISH_GHCR=true);
+#   - the Helm chart as an OCI artifact on GHCR, version 1.2.3, and as a .tgz on the release;
+#   - a GitHub release with the image digest and the verify commands.
+#
+# Repository settings it reads:
+#   secret   DOCKERHUB_TOKEN     a Docker Hub access token with Read & Write on the repository
+#   variable DOCKERHUB_USERNAME  the account the token belongs to
+#   variable DOCKERHUB_IMAGE     default docker.io/liczitech/runner-router
+#   variable PUBLISH_GHCR        "true" to also push ghcr.io/<owner>/runner-router
+#   variable CHART_REPOSITORY    default oci://ghcr.io/<owner>/charts
+# Environment "release" (create it with required reviewers to gate publishing).
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write # the GitHub release
+      packages: write # GHCR chart (and image, with PUBLISH_GHCR)
+      id-token: write # cosign keyless signing and provenance attestations
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: names and version
+        id: names
+        env:
+          DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+          PUBLISH_GHCR: ${{ vars.PUBLISH_GHCR }}
+          CHART_REPOSITORY: ${{ vars.CHART_REPOSITORY }}
+          OWNER: ${{ github.repository_owner }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
+          hub=${DOCKERHUB_IMAGE:-docker.io/liczitech/runner-router}
+          images=$hub
+          if [ "$PUBLISH_GHCR" = "true" ]; then images="$images"$'\n'"ghcr.io/$owner/runner-router"; fi
+          chart=${CHART_REPOSITORY:-oci://ghcr.io/$owner/charts}
+          version=${TAG#v}
+          chart_version=$(awk '/^version:/ {print $2}' deploy/helm/runner-router/Chart.yaml)
+          app_version=$(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2}' deploy/helm/runner-router/Chart.yaml)
+          if [ "$chart_version" != "$version" ] || [ "$app_version" != "$version" ]; then
+            echo "::error::Chart.yaml version/appVersion ($chart_version/$app_version) must equal the tag ($version)"
+            exit 1
+          fi
+          {
+            echo "hub=$hub"
+            echo "images<<EOF"
+            echo "$images"
+            echo "EOF"
+            echo "chart=$chart"
+            echo "chart_registry=$(echo "${chart#oci://}" | cut -d/ -f1)"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: log in to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.names.outputs.images }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
+            type=semver,pattern={{major}},enable=${{ !contains(github.ref_name, '-') && !startsWith(github.ref_name, 'v0.') }}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+            type=sha,format=long
+
+      - name: build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ steps.names.outputs.version }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: mode=max
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: sign the image
+        env:
+          IMAGES: ${{ steps.names.outputs.images }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          while read -r image; do
+            cosign sign --yes "${image}@${DIGEST}"
+          done <<< "$IMAGES"
+
+      - name: build provenance attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.names.outputs.hub }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+
+      - name: package and push the chart
+        id: chart
+        env:
+          CHART_REGISTRY: ${{ steps.names.outputs.chart_registry }}
+          CHART: ${{ steps.names.outputs.chart }}
+          VERSION: ${{ steps.names.outputs.version }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$REGISTRY_PASSWORD" | helm registry login "$CHART_REGISTRY" -u "$REGISTRY_USER" --password-stdin
+          helm package deploy/helm/runner-router --destination /tmp/chart
+          helm push "/tmp/chart/runner-router-${VERSION}.tgz" "$CHART" 2>&1 | tee /tmp/chart/push.log
+          echo "digest=$(awk '/^Digest:/ {print $2}' /tmp/chart/push.log)" >> "$GITHUB_OUTPUT"
+
+      - name: sign the chart
+        if: steps.chart.outputs.digest != ''
+        env:
+          CHART: ${{ steps.names.outputs.chart }}
+          DIGEST: ${{ steps.chart.outputs.digest }}
+        run: cosign sign --yes "${CHART#oci://}/runner-router@${DIGEST}"
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          IMAGE: ${{ steps.names.outputs.hub }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          CHART: ${{ steps.names.outputs.chart }}
+          VERSION: ${{ steps.names.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          cat > /tmp/notes.md <<EOF
+          ## Artifacts
+
+          | | |
+          | --- | --- |
+          | Image | \`${IMAGE}:${VERSION}@${DIGEST}\` (linux/amd64, linux/arm64) |
+          | Helm chart | \`helm install runner-router ${CHART}/runner-router --version ${VERSION}\` (or the attached .tgz) |
+
+          Verify the image signature and provenance:
+
+          \`\`\`bash
+          cosign verify ${IMAGE}@${DIGEST} \\
+            --certificate-identity-regexp '^https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/v' \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          gh attestation verify oci://${IMAGE}@${DIGEST} --repo ${REPO}
+          \`\`\`
+
+          See CHANGELOG.md for what changed.
+          EOF
+          prerelease=()
+          case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" --repo "$REPO" --title "$TAG" --notes-file /tmp/notes.md \
+            --verify-tag "${prerelease[@]}" "/tmp/chart/runner-router-${VERSION}.tgz"

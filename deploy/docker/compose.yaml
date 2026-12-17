@@ -1,0 +1,51 @@
+# runner-router on a single Docker host.
+#
+#   cp .env.example .env            # then fill it in
+#   cp ../../examples/pools/self-hosted-first.json pools.json   # or edit pools.json
+#   install -m 0400 /path/to/app-key.pem github-app.pem
+#   sudo chown 65532:65532 github-app.pem   # Linux: the container runs as uid 65532
+#   docker compose up -d
+#
+# Run exactly one router per variable: two would both write it. See docs/deploy-docker.md.
+
+name: runner-router
+
+services:
+  runner-router:
+    image: ${RUNNER_ROUTER_IMAGE:-docker.io/liczitech/runner-router:0.1.0}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      POOLS_FILE: /etc/runner-router/pools.json
+      GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github_app_private_key
+      # Below mem_limit, so the Go GC works harder before the kernel OOM-kills the container.
+      GOMEMLIMIT: 100MiB
+    configs:
+      - source: pools
+        target: /etc/runner-router/pools.json
+    secrets:
+      - github_app_private_key
+    # Metrics and /healthz. Loopback only: put a reverse proxy or Prometheus on the same
+    # network in front of it instead of publishing it to the world.
+    ports:
+      - "127.0.0.1:8080:8080"
+    # On SIGTERM the router points the variable at the fail-safe pool before exiting.
+    stop_grace_period: 30s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+configs:
+  pools:
+    file: ./pools.json
+
+secrets:
+  github_app_private_key:
+    file: ./github-app.pem

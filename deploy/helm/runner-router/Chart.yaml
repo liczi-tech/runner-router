@@ -1,0 +1,16 @@
+apiVersion: v2
+name: runner-router
+description: Routes GitHub Actions runs across an ordered list of runner pools by keeping one organization variable pointed at the first pool with free slots.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.27.0-0"
+home: https://github.com/liczi-tech/runner-router
+sources:
+  - https://github.com/liczi-tech/runner-router
+keywords: [github-actions, ci, runners, self-hosted, arc]
+maintainers:
+  - name: Liczi Tech
+    url: https://liczi.tech
+annotations:
+  artifacthub.io/license: Apache-2.0

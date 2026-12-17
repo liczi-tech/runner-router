@@ -1,0 +1,10 @@
+{{- include "runner-router.validate" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "runner-router.fullname" . }}
+  labels:
+    {{- include "runner-router.labels" . | nindent 4 }}
+data:
+  pools.json: |
+    {{- .Values.pools | toPrettyJson | nindent 4 }}

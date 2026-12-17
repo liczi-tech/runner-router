@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/liczi-tech/runner-router/security/advisories/new
+    about: Report security issues privately.

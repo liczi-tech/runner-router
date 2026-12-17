@@ -1,0 +1,13 @@
+[
+  {
+    "name": "github",
+    "value": "\"ubuntu-latest\"",
+    "capacity": 20,
+    "githubHosted": true
+  },
+  {
+    "name": "onprem",
+    "value": "[\"self-hosted\",\"linux\",\"x64\"]",
+    "capacity": 4
+  }
+]

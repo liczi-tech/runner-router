@@ -1,0 +1,148 @@
+name: ci
+
+# Every pull request and every push to main: Go tests, the Helm chart, the Compose and Swarm
+# files, the workflows themselves, and a multi-platform image build with a smoke test.
+# Nothing is published here; release.yml publishes on a version tag.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # standard library only: nothing to cache
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "::error::not gofmt-ed: $unformatted"; exit 1; fi
+      - run: go vet ./...
+      - run: go test -count=1 -race ./...
+
+  helm:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      CHART: deploy/helm/runner-router
+      KUBECONFORM_VERSION: v0.8.0
+      KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - name: kubeconform
+        run: |
+          curl -fsSLo /tmp/kubeconform.tgz \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  /tmp/kubeconform.tgz" | sha256sum -c -
+          tar -xzf /tmp/kubeconform.tgz -C /usr/local/bin kubeconform
+      - run: helm lint "$CHART" -f "$CHART/ci/test-values.yaml"
+      - name: render and validate
+        run: |
+          helm template runner-router "$CHART" -f "$CHART/ci/test-values.yaml" > /tmp/ci.yaml
+          kubeconform -strict -summary -ignore-missing-schemas /tmp/ci.yaml
+          # The chart must refuse a configuration the router would refuse.
+          if helm template runner-router "$CHART" > /dev/null 2>&1; then
+            echo "::error::the chart rendered without github.org, pools and failSafePool"; exit 1
+          fi
+
+  compose:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: docker compose config
+        working-directory: deploy/docker
+        run: |
+          cp .env.example .env
+          touch github-app.pem
+          docker compose config --quiet
+      - name: docker stack config
+        working-directory: deploy/swarm
+        env:
+          GITHUB_ORG: example-org
+          GITHUB_APP_ID: "1"
+          GITHUB_APP_INSTALLATION_ID: "2"
+          FAIL_SAFE_POOL: onprem
+        run: docker stack config -c stack.yaml > /dev/null
+
+  actionlint:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo \
+            rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+
+  image:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: build linux/amd64 and linux/arm64
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=ci-${{ github.sha }}
+          push: false
+      - name: load linux/amd64 for the smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: VERSION=ci-${{ github.sha }}
+          load: true
+          tags: runner-router:ci
+      - name: smoke test
+        # A dry run with a dummy token and an unreachable API: the process must start, report
+        # healthy through its own -healthcheck, serve metrics, and exit 0 on SIGTERM.
+        run: |
+          docker run -d --name rr -p 127.0.0.1:18080:8080 \
+            -e GITHUB_ORG=example-org -e GITHUB_TOKEN=smoke -e DRY_RUN=true \
+            -e GITHUB_API_URL=http://127.0.0.1:9 -e FAIL_SAFE_POOL=onprem \
+            -e POOLS_FILE=/etc/runner-router/pools.json \
+            -v "$PWD/examples/pools/self-hosted-first.json:/etc/runner-router/pools.json:ro" \
+            --read-only --cap-drop ALL runner-router:ci
+          for _ in $(seq 1 30); do
+            docker exec rr /runner-router -healthcheck && break
+            sleep 1
+          done
+          docker exec rr /runner-router -healthcheck
+          curl -fsS http://127.0.0.1:18080/metrics | grep -q '^runner_router_info{variable="RUNS_ON",fail_safe="onprem"'
+          docker stop -t 30 rr
+          test "$(docker inspect rr --format '{{.State.ExitCode}}')" = 0
+          docker logs rr 2>&1 | tail -n 3

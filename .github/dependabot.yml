@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # The two base images (golang build stage, distroless runtime). The router uses the Go
+  # standard library only, so there is no gomod entry.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore(image)"
+    labels: [dependencies]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore(ci)"
+    labels: [dependencies]
+    groups:
+      actions:
+        patterns: ["*"]

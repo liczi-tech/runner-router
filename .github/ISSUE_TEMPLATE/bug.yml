@@ -1,0 +1,43 @@
+name: Bug report
+description: The router did something it shouldn't, or didn't do what it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security issue? Please report it privately instead: Security → Report a vulnerability.
+        Never paste a private key or token here.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`runner-router -version`, or the image tag/digest"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Runs on
+      options: [Docker / Compose, Docker Swarm, Kubernetes (Helm), binary, other]
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: The pool list and the settings you changed (no credentials).
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The router's log lines around the problem (they contain no secrets).
+      render: text

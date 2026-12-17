@@ -1,0 +1,145 @@
+# runner-router Helm values. Every setting is documented in docs/configuration.md.
+
+image:
+  repository: docker.io/liczitech/runner-router
+  # Defaults to the chart's appVersion.
+  tag: ""
+  # Pin by digest in production (sha256:...). Takes precedence over tag when set.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+github:
+  # The organization whose variable the router steers. Required.
+  org: ""
+  # The organization variable workflows read in runs-on. Visibility "selected": its repository
+  # list is the set of repositories the router manages.
+  variable: RUNS_ON
+  # REST API root (GitHub Enterprise Server or data residency: your API URL).
+  apiUrl: https://api.github.com
+  # How the router authenticates: "app" (recommended) or "token" (fine-grained PAT).
+  auth: app
+  # An existing Secret holding the credentials (keys below). Recommended: create it with your
+  # secret manager (External Secrets, Sealed Secrets, SOPS) instead of putting keys in values.
+  existingSecret: ""
+  secretKeys:
+    appId: app-id
+    installationId: installation-id
+    privateKey: private-key
+    token: token
+  # Only when existingSecret is empty: the chart creates the Secret from these values.
+  app:
+    id: ""
+    installationId: ""
+    privateKey: ""
+  token: ""
+
+# The ordered pool list, most preferred first. Required. Per pool:
+#   name          logs and the metrics' `pool` label; unique
+#   value         the variable's exact value, JSON as workflows read it with fromJSON
+#   capacity      jobs the pool runs at once (> 0; with source listener, 0 = the listener's maxRunners)
+#   source        github (default): queued and running jobs in the managed repositories
+#                 listener: an ARC listener's /metrics (listenerMetricsUrl)
+#   githubHosted  GitHub's machines (at most one pool)
+#   until         RFC 3339 date or date-time; from then on the pool is skipped
+#   dailyBudget   time per UTC day the variable may point at the pool (Go duration, e.g. 4h)
+pools: []
+#  - name: onprem
+#    value: '"onprem-ci"'
+#    capacity: 6
+#  - name: github
+#    value: '"ubuntu-latest"'
+#    capacity: 20
+#    githubHosted: true
+#    dailyBudget: 4h
+
+# Where the variable goes on shutdown, without load data and once a budget is spent: a pool's
+# name. It must have neither until nor dailyBudget. Required.
+failSafePool: ""
+
+minFree: 2
+stallAfter: 5m
+blindAfter: 5m
+pollInterval: 15s
+variableRefresh: 5m
+# Start with true: the router logs what it would set and writes nothing.
+dryRun: false
+
+# Cancel and re-run pull-request runs stuck on a full self-hosted pool. Needs the GitHub App's
+# Actions: Read and write. Off by default. See docs/rerouting.md.
+reroute:
+  enabled: false
+  events: pull_request
+  after: 60s
+  perPoll: 3
+
+# Extra environment variables for the container (e.g. LOG settings of a future release).
+extraEnv: []
+
+# On SIGTERM the router points the variable at the fail-safe pool before exiting.
+terminationGracePeriodSeconds: 30
+
+# Measured: ~60 MiB resident while managing 17 busy repositories. Keep goMemLimit below the
+# memory limit so the Go GC works harder before the kernel OOM-kills the container.
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+  limits:
+    memory: 128Mi
+goMemLimit: 100MiB
+
+podAnnotations: {}
+podLabels: {}
+priorityClassName: ""
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  # Secret files are root-owned; fsGroup + mode 0440 lets uid 65532 read them.
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+service:
+  # A ClusterIP Service for /metrics (and a ServiceMonitor).
+  enabled: true
+  port: 8080
+
+serviceMonitor:
+  # Needs the Prometheus Operator CRDs.
+  enabled: false
+  interval: 30s
+  labels: {}
+
+prometheusRule:
+  # Needs the Prometheus Operator CRDs.
+  enabled: false
+  labels: {}
+  # A GitHub-hosted pool has been the target for this long: GitHub minutes are being spent.
+  githubHostedFor: 1h
+  stalledFor: 15m
+
+networkPolicy:
+  enabled: false
+  # Pods allowed to scrape /metrics (namespaceSelector/podSelector peers).
+  metricsFrom: []
+  #  - namespaceSelector:
+  #      matchLabels:
+  #        kubernetes.io/metadata.name: monitoring
+  # Egress to DNS and public HTTPS (api.github.com) is always allowed when enabled. For pools
+  # with source listener, allow the listener pods here.
+  extraEgress: []

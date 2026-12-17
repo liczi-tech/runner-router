@@ -1,0 +1,7 @@
+/bin/
+*.pem
+*.key
+.env
+!deploy/docker/.env.example
+deploy/docker/github-app.pem
+deploy/docker/github-token

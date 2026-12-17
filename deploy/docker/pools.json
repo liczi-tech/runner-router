@@ -1,0 +1,14 @@
+[
+  {
+    "name": "onprem",
+    "value": "\"onprem-ci\"",
+    "capacity": 6
+  },
+  {
+    "name": "github",
+    "value": "\"ubuntu-latest\"",
+    "capacity": 20,
+    "githubHosted": true,
+    "dailyBudget": "4h"
+  }
+]

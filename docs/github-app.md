@@ -1,0 +1,89 @@
+# GitHub App and the variable
+
+## Plan requirement
+
+Organization variables reach **private** repositories only on GitHub Team and Enterprise. On
+GitHub Free they reach public repositories only
+([GitHub docs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables#creating-configuration-variables-for-an-organization)).
+
+## Create the GitHub App
+
+Organization settings → Developer settings → GitHub Apps → **New GitHub App**:
+
+- **Webhook:** off (uncheck *Active*). The router polls; it receives nothing.
+- **Repository permissions:**
+  - *Actions:* **Read-only**. It lists runs and jobs. Needed whenever a pool uses
+    `source: github` (the default).
+  - *Actions:* **Read and write** only if you turn on [re-routing](rerouting.md) (cancel and
+    re-run).
+  - *Metadata:* Read-only (mandatory).
+- **Organization permissions:**
+  - *Variables:* **Read and write**. It reads the variable, its repository list, and writes its
+    value.
+- **Where can this GitHub App be installed?** Only on this account.
+
+Then **Generate a private key** (a `.pem` download), and **Install App** on the organization:
+*All repositories*, or the repositories you will manage.
+
+Look up the two IDs:
+
+```bash
+gh api /orgs/YOUR_ORG/installations --jq '.installations[] | {app_slug, app_id, id}'
+#   app_id → GITHUB_APP_ID, id → GITHUB_APP_INSTALLATION_ID
+```
+
+The router mints short-lived installation tokens (1 h) narrowed to exactly what its
+configuration uses: Actions *write* is requested only while `REROUTE=true`. Store the key in
+your secret manager and mount it as a file (`GITHUB_APP_PRIVATE_KEY_FILE`).
+
+### Raising a permission later
+
+When you turn on re-routing, change *Actions* to *Read and write* in the App's settings. An
+organization owner must then **accept the new permission** on the installation (Organization
+settings → GitHub Apps → the App → *Review request*). Until then every cancel fails with `403`,
+logged with `op="reroute"`, and nothing is moved.
+
+## Or a token
+
+For a trial, or where an App isn't possible, `GITHUB_TOKEN` (or `GITHUB_TOKEN_FILE`) takes a
+token instead:
+
+- **Fine-grained personal access token**, resource owner = the organization: organization
+  permission *Variables: Read and write*, repository permission *Actions: Read* (or *Read and
+  write* for re-routing) on the managed repositories.
+- **Classic token:** `admin:org` and `repo`. Too broad for production.
+
+A token belongs to a person: it stops working when they leave, and its rate limit is shared
+with everything else they run. Prefer the App.
+
+## Create the variable
+
+The variable's **repository list is the router's list of managed repositories**. Create it with
+visibility `selected`:
+
+```bash
+ORG=your-org
+args=()
+for r in api web worker; do
+  args+=(-F "selected_repository_ids[]=$(gh api "repos/$ORG/$r" --jq .id)")
+done
+gh api -X POST "orgs/$ORG/actions/variables" \
+  -f name=RUNS_ON -f value='"onprem-ci"' -f visibility=selected "${args[@]}"
+```
+
+The value is JSON (here the string `"onprem-ci"`), exactly as one pool's `value` holds it.
+
+Add a repository later (opting it in):
+
+```bash
+gh api -X PUT "orgs/$ORG/actions/variables/RUNS_ON/repositories/$(gh api repos/$ORG/newrepo --jq .id)"
+```
+
+- **Opt repositories in through this list, never with a repository variable of the same name.**
+  A repository-level `RUNS_ON` overrides the organization's (GitHub's precedence) and silently
+  takes the repository away from the router. That is, however, the way to pin one repository to
+  one pool by hand, on purpose.
+- **Setting the variable by hand while the router runs** doesn't stick: it puts its own value
+  back within `VARIABLE_REFRESH`. Stop the router first. Stopping it sets the fail-safe pool.
+- To set it by hand when the router is down:
+  `gh api -X PATCH orgs/$ORG/actions/variables/RUNS_ON -f value='"ubuntu-latest"'`.
