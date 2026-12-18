@@ -6,6 +6,8 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
 ### Added
 
 - `VARIABLE_SCOPE=repository`: one repository variable per repository, for GitHub Free
@@ -53,5 +55,6 @@ First public release.
 - Multi-platform image (linux/amd64, linux/arm64), Docker Compose file, Swarm stack, Helm chart
   with optional ServiceMonitor, PrometheusRule and NetworkPolicy.
 
-[Unreleased]: https://github.com/liczi-tech/runner-router/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/liczi-tech/runner-router/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/liczi-tech/runner-router/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/liczi-tech/runner-router/releases/tag/v0.1.0

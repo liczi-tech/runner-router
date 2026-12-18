@@ -12,7 +12,7 @@ name: runner-router
 
 services:
   runner-router:
-    image: ${RUNNER_ROUTER_IMAGE:-docker.io/liczitech/runner-router:0.1.0}
+    image: ${RUNNER_ROUTER_IMAGE:-docker.io/liczitech/runner-router:0.2.0}
     restart: unless-stopped
     env_file: .env
     environment:
