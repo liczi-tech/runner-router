@@ -5,3 +5,6 @@
 !deploy/docker/.env.example
 deploy/docker/github-app.pem
 deploy/docker/github-token
+__pycache__/
+*.pyc
+.DS_Store
