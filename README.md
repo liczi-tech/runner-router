@@ -172,7 +172,7 @@ it walks the setup below with you and proves it with real jobs.
 - **Stopping a job that is already running.** Routing happens before a job starts. If a runner
   dies mid-job, the job fails as usual.
 
-How it compares with the alternatives (pre-flight actions, RelayRunner, autoscalers):
+How it compares with the alternatives (pre-flight actions, RelayRunner, SuperCI, autoscalers):
 [docs/comparison.md](docs/comparison.md).
 
 ## Documentation
@@ -192,8 +192,19 @@ How it compares with the alternatives (pre-flight actions, RelayRunner, autoscal
 
 ## Origin
 
-runner-router started as an internal tool and has routed production CI across several runner
-pools since December 2026. It is maintained by [Liczi Tech](https://liczi.tech).
+runner-router started as an internal tool. Since December 2026 it has routed production CI in
+three GitHub organizations:
+
+- a Team-plan organization with about two dozen repositories, on the organization variable;
+- a Free-plan organization with private repositories, on repository variables
+  (`VARIABLE_SCOPE=repository`);
+- a small team's organization.
+
+From 2 to 18 December 2026, the repositories it manages in the first two ran about 1,350
+workflow runs (3,500 jobs, about 150 job-hours), split roughly evenly between self-hosted pools
+and GitHub-hosted runners.
+
+It is maintained by [Liczi Tech](https://liczi.tech).
 
 ## License
 

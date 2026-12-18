@@ -6,6 +6,11 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: the comparison is re-checked against each project's own docs and adds SuperCI,
+  actions-runner-control and shuntman; the README says where it runs in production.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added
