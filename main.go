@@ -36,6 +36,21 @@ const (
 	scopeRepository   = "repository"
 )
 
+// banner is the logo, also at the top of README.md (TestReadmeBanner keeps them equal).
+const banner = `             ██████╗ ██╗   ██╗███╗   ██╗███╗   ██╗███████╗██████╗
+             ██╔══██╗██║   ██║████╗  ██║████╗  ██║██╔════╝██╔══██╗
+      ┏━━━▶  ██████╔╝██║   ██║██╔██╗ ██║██╔██╗ ██║█████╗  ██████╔╝
+      ┃      ██╔══██╗██║   ██║██║╚██╗██║██║╚██╗██║██╔══╝  ██╔══██╗
+      ┃      ██║  ██║╚██████╔╝██║ ╚████║██║ ╚████║███████╗██║  ██║
+      ┃      ╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═══╝╚═╝  ╚═══╝╚══════╝╚═╝  ╚═╝
+  ●━━━┫
+      ┃      ██████╗  ██████╗ ██╗   ██╗████████╗███████╗██████╗
+      ┃      ██╔══██╗██╔═══██╗██║   ██║╚══██╔══╝██╔════╝██╔══██╗
+      ┃      ██████╔╝██║   ██║██║   ██║   ██║   █████╗  ██████╔╝
+      ┗━━━▶  ██╔══██╗██║   ██║██║   ██║   ██║   ██╔══╝  ██╔══██╗
+             ██║  ██║╚██████╔╝╚██████╔╝   ██║   ███████╗██║  ██║
+             ╚═╝  ╚═╝ ╚═════╝  ╚═════╝    ╚═╝   ╚══════╝╚═╝  ╚═╝`
+
 type Config struct {
 	Org             string
 	Variable        string
@@ -706,6 +721,8 @@ func main() {
 	if *check {
 		os.Exit(healthcheck())
 	}
+	// stderr keeps stdout pure JSON for log shippers.
+	fmt.Fprintf(os.Stderr, "%s\n%s\n\n", banner, version)
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	cfg, err := loadConfig()
 	if err != nil {
