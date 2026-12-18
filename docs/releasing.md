@@ -54,8 +54,8 @@ Use cosign v3 or later: the release signs with cosign v3, which stores signature
 referrers that cosign v2 doesn't find ("no signatures found").
 
 ```bash
-cosign verify docker.io/liczitech/runner-router:0.1.0 \
+cosign verify docker.io/liczitech/runner-router:0.2.0 \
   --certificate-identity-regexp '^https://github.com/liczi-tech/runner-router/.github/workflows/release.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-docker buildx imagetools inspect docker.io/liczitech/runner-router:0.1.0 --format '{{ json .SBOM }}' | head
+docker buildx imagetools inspect docker.io/liczitech/runner-router:0.2.0 --format '{{ json .SBOM }}' | head
 ```

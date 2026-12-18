@@ -15,8 +15,9 @@ fullnameOverride: ""
 github:
   # The organization whose variable the router steers. Required.
   org: ""
-  # The organization variable workflows read in runs-on. Visibility "selected": its repository
-  # list is the set of repositories the router manages.
+  # The variable workflows read in runs-on. Organization scope: an organization variable with
+  # visibility "selected", whose repository list is the set of repositories the router manages.
+  # Repository scope: a repository variable; every repository that has it is managed.
   variable: RUNS_ON
   # REST API root (GitHub Enterprise Server or data residency: your API URL).
   apiUrl: https://api.github.com
@@ -65,6 +66,12 @@ stallAfter: 5m
 blindAfter: 5m
 pollInterval: 15s
 variableRefresh: 5m
+# organization (one organization variable) or repository (one variable per repository: GitHub
+# Free organizations with private repositories). See docs/configuration.md.
+variableScope: organization
+# API budget: variable writes per hour (GitHub allows 500), reads per minute (GitHub allows 900).
+variableWritesPerHour: 400
+readsPerMinute: 600
 # Start with true: the router logs what it would set and writes nothing.
 dryRun: false
 
@@ -132,6 +139,8 @@ prometheusRule:
   # A GitHub-hosted pool has been the target for this long: GitHub minutes are being spent.
   githubHostedFor: 1h
   stalledFor: 15m
+  # Longer than a switch takes at the write budget (managed repositories x 9 s by default).
+  laggingFor: 30m
 
 networkPolicy:
   enabled: false

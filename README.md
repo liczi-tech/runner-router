@@ -1,5 +1,21 @@
 # runner-router
 
+```text
+             ██████╗ ██╗   ██╗███╗   ██╗███╗   ██╗███████╗██████╗
+             ██╔══██╗██║   ██║████╗  ██║████╗  ██║██╔════╝██╔══██╗
+      ┏━━━▶  ██████╔╝██║   ██║██╔██╗ ██║██╔██╗ ██║█████╗  ██████╔╝
+      ┃      ██╔══██╗██║   ██║██║╚██╗██║██║╚██╗██║██╔══╝  ██╔══██╗
+      ┃      ██║  ██║╚██████╔╝██║ ╚████║██║ ╚████║███████╗██║  ██║
+      ┃      ╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═══╝╚═╝  ╚═══╝╚══════╝╚═╝  ╚═╝
+  ●━━━┫
+      ┃      ██████╗  ██████╗ ██╗   ██╗████████╗███████╗██████╗
+      ┃      ██╔══██╗██╔═══██╗██║   ██║╚══██╔══╝██╔════╝██╔══██╗
+      ┃      ██████╔╝██║   ██║██║   ██║   ██║   █████╗  ██████╔╝
+      ┗━━━▶  ██╔══██╗██║   ██║██║   ██║   ██║   ██╔══╝  ██╔══██╗
+             ██║  ██║╚██████╔╝╚██████╔╝   ██║   ███████╗██║  ██║
+             ╚═╝  ╚═╝ ╚═════╝  ╚═════╝    ╚═╝   ╚══════╝╚═╝  ╚═╝
+```
+
 **Overflow for self-hosted GitHub Actions runners, with no extra job in your workflows and no
 third-party service.**
 
@@ -85,6 +101,9 @@ Details: [how it works](docs/how-it-works.md).
 
 ## Quick start
 
+Using an AI coding agent? Point it at [skills/runner-router-setup](skills/runner-router-setup/SKILL.md):
+it walks the setup below with you and proves it with real jobs.
+
 1. **Create a GitHub App** with organization *Variables: read and write* and repository
    *Actions: read*, install it on your organization, and download a private key.
    See [docs/github-app.md](docs/github-app.md).
@@ -127,7 +146,7 @@ Details: [how it works](docs/how-it-works.md).
    ```bash
    docker run --rm -e DRY_RUN=true -e GITHUB_ORG=your-org -e FAIL_SAFE_POOL=onprem \
      -e GITHUB_TOKEN="$(gh auth token)" -e POOLS="$(cat pools.json)" \
-     docker.io/liczitech/runner-router:0.1.0
+     docker.io/liczitech/runner-router:0.2.0
    ```
 
 ## Is it for you?
@@ -136,6 +155,8 @@ Details: [how it works](docs/how-it-works.md).
 
 - An organization with self-hosted runners (ARC, VMs, bare metal, a borrowed server) that wants
   overflow instead of queues.
+- GitHub Free organizations with private repositories: `VARIABLE_SCOPE=repository` steers one
+  variable per repository, since organization variables don't reach them on Free.
 - A team that wants to spend included GitHub minutes first and fall back to its own runners, or
   the other way round.
 - Teams that keep the CI control plane in-house for compliance reasons (NIS2, ISO 27001): no
@@ -143,9 +164,6 @@ Details: [how it works](docs/how-it-works.md).
 
 **Not a fit, or not yet:**
 
-- **GitHub Free organizations with private repositories:** organization variables are not
-  available to private repositories on the Free plan. Public repositories, Team and Enterprise
-  work.
 - **Per-job placement.** The router steers whole runs, organization-wide: every job of a run
   lands on the pool the variable named when the run was created. A burst of runs created
   between two polls (15 s) can overshoot a pool by a few jobs.

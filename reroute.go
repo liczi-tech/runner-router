@@ -143,9 +143,10 @@ func PlanReroutes(cfg RerouteConfig, now time.Time, runs []Run, labels [][]strin
 
 // pendingRerun is a run the router cancelled and has not re-run yet.
 type pendingRerun struct {
-	run   Run
-	to    string
-	tries int
+	run     Run
+	to      string
+	tries   int
+	refused bool // GitHub refused the run on the GitHub-hosted pool: no cancel was needed
 }
 
 // rerouteState is what the router remembers about re-routes, in memory only: a restart forgets
@@ -197,16 +198,20 @@ func (r *Router) reroute(ctx context.Context, now time.Time, runs []Run, loads [
 		retry = append(retry, p)
 	}
 	eligible := r.decider.Eligible(target)
+	targetRefused := r.decider.Refused(target) // a refused fail-safe pool still takes new runs
 	r.mu.Unlock()
 	slices.SortFunc(retry, func(a, b *pendingRerun) int { return cmp.Compare(a.run.ID, b.run.ID) })
 	for _, p := range retry {
-		r.rerun(act, p)
+		if !(p.refused && targetRefused) && !r.waitsForVariable(ctx, p.run, target) {
+			r.rerun(act, p)
+		}
 	}
 
 	moves := PlanReroutes(cfg, now, runs, r.labels, r.hosted, loads, target, eligible, func(run Run) bool {
 		r.mu.Lock()
-		defer r.mu.Unlock()
-		return r.rr.decided[run.ID]
+		decided := r.rr.decided[run.ID]
+		r.mu.Unlock()
+		return decided || r.waitsForVariable(ctx, run, target)
 	})
 	if len(moves) == 0 {
 		return
@@ -293,6 +298,16 @@ func (r *Router) waitCancelled(tick, act context.Context, ps []*pendingRerun) {
 	for id := range open {
 		r.log.Warn("re-route: cancel not completed in time, re-running anyway", "run", id, "waited", cfg.CancelWait.String())
 	}
+}
+
+// waitsForVariable: in repository scope a re-run reads its own repository's variable, so it
+// waits until that holds the target pool's value.
+func (r *Router) waitsForVariable(ctx context.Context, run Run, target int) bool {
+	if r.cfg.Scope != scopeRepository {
+		return false
+	}
+	v, ok, err := r.gh.repoVariable(ctx, run.Repo, r.cfg.Variable)
+	return err != nil || !ok || v != r.cfg.Pools[target].Value
 }
 
 // rerun tries one re-run of a cancelled run. After RerunTries failures it gives up loudly: the

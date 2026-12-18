@@ -1,0 +1,40 @@
+# runner-router proof: starts sleeping jobs on the pool RUNS_ON points at, and prints which
+# runner took each one. Dispatch it in steps (2 jobs, then 1 more a minute later): each step
+# fills a pool, the router points RUNS_ON at the next one, and the next step lands there.
+# Builds and deploys nothing. A push to its branch starts one short job: GitHub only
+# dispatches a workflow that is on the default branch or has run once.
+name: runner-router proof
+
+on:
+  push:
+    branches: [runner-router-proof]
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: Jobs to start
+        type: choice
+        options: ['[1]', '[1,2]', '[1,2,3]']
+        default: '[1,2]'
+      seconds:
+        description: How long each job sleeps
+        type: number
+        default: 240
+
+permissions: {}
+
+jobs:
+  sleep:
+    strategy:
+      matrix:
+        n: ${{ fromJSON(inputs.jobs || '[1]') }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - run: |
+          echo "job ${N}: RUNS_ON=${RUNS_ON} -> runner ${RUNNER_NAME} (${RUNNER_ENVIRONMENT})" | tee -a "$GITHUB_STEP_SUMMARY"
+          sleep "$SECONDS_"
+        env:
+          N: ${{ matrix.n }}
+          RUNS_ON: ${{ vars.RUNS_ON }}
+          RUNNER_NAME: ${{ runner.name }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          SECONDS_: ${{ inputs.seconds || 30 }}

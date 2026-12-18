@@ -7,7 +7,11 @@ Off by default (`REROUTE=false`).
 GitHub reads `vars` when a run is created. A run created while the variable pointed at a pool
 that is now full stays queued on that pool, even though the router has since moved new runs to
 a pool with room. Re-routing moves such a run: it cancels the run and re-runs it, and the new
-attempt reads the variable again.
+attempt reads the variable again. In repository scope a run is re-routed only once its own
+repository's variable holds the target's value.
+
+Runs GitHub refused on the GitHub-hosted pool (no minutes left, a billing problem) are re-run
+the same way, without a cancel: see [Refused by GitHub](how-it-works.md#refused-by-github).
 
 ```mermaid
 sequenceDiagram

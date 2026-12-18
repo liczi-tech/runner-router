@@ -32,6 +32,18 @@ func TestParsePoolsChain(t *testing.T) {
 	if err != nil || !pools[0].Until.Equal(loanEnd) {
 		t.Fatalf("bare date: %v %v", pools, err)
 	}
+	// How a budget counts: routing time by default, or running jobs; carry-over off by default.
+	pools, _, err = parsePools(`[{"name":"a","value":"\"a\"","capacity":1},
+		{"name":"b","value":"\"b\"","capacity":2,"githubHosted":true,"dailyBudget":"1h","budgetCounts":"jobs","budgetCarryOver":true}]`, "a")
+	if err != nil || !pools[1].BudgetJobs || !pools[1].BudgetCarryOver {
+		t.Fatalf("budgetCounts/budgetCarryOver: %+v %v", pools, err)
+	}
+	if r := decideRules(pools)[1]; !r.BudgetJobs || !r.BudgetCarryOver {
+		t.Fatalf("the decider must get them: %+v", r)
+	}
+	if pools[0].BudgetJobs || pools[0].BudgetCarryOver {
+		t.Fatalf("defaults: %+v", pools[0])
+	}
 	// The listener source with capacity 0 takes maxRunners.
 	if _, _, err := parsePools(`[{"name":"a","value":"\"a\"","capacity":0,"source":"listener","listenerMetricsUrl":"http://x/metrics"},
 		{"name":"b","value":"\"b\"","capacity":1}]`, "a"); err != nil {
@@ -64,6 +76,9 @@ func TestParsePoolsRefuses(t *testing.T) {
 		"bad until":         {`[` + ok + `,{"name":"b","value":"\"b\"","capacity":1,"until":"17.01.2027"}]`, "onprem-ci", "until:"},
 		"bad budget":        {`[` + ok + `,{"name":"b","value":"\"b\"","capacity":1,"dailyBudget":"4 hours"}]`, "onprem-ci", "dailyBudget"},
 		"zero budget":       {`[` + ok + `,{"name":"b","value":"\"b\"","capacity":1,"dailyBudget":"0s"}]`, "onprem-ci", "dailyBudget"},
+		"bad budgetCounts":  {`[` + ok + `,{"name":"b","value":"\"b\"","capacity":1,"dailyBudget":"1h","budgetCounts":"minutes"}]`, "onprem-ci", "budgetCounts must be routing or jobs"},
+		"counts no budget":  {`[` + ok + `,{"name":"b","value":"\"b\"","capacity":1,"budgetCounts":"jobs"}]`, "onprem-ci", "budgetCounts needs dailyBudget"},
+		"carry no budget":   {`[` + ok + `,{"name":"b","value":"\"b\"","capacity":1,"budgetCarryOver":true}]`, "onprem-ci", "budgetCarryOver needs dailyBudget"},
 		"no fail-safe":      {chainPools, "", "FAIL_SAFE_POOL is required"},
 		"unknown fail-safe": {chainPools, "onprem", "not a pool"},
 		"fail-safe ends":    {chainPools, "borrowed-ci", "must not have until"},

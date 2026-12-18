@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -127,25 +128,63 @@ type cached struct {
 
 // GitHub is the small REST client the router needs. GETs are conditional (ETag): a 304 does
 // not count against the rate limit, which keeps polling every managed repository cheap.
+//
+// It obeys GitHub's rate-limit rules for every call: after a 403/429 rate-limit response no
+// call goes out until retry-after, else x-ratelimit-reset when the limit is spent, else 60 s
+// doubling while it repeats. Continuing to call can get the integration banned.
 type GitHub struct {
 	API    string
 	Org    string
 	Tokens TokenSource
 	HTTP   *http.Client
+	Now    func() time.Time // nil: time.Now
+	Log    *slog.Logger     // nil: no logs
 
 	mu    sync.Mutex
 	cache map[string]cached
 	used  map[string]bool
+
+	remaining    int // x-ratelimit-remaining of the last response that carried it
+	hasRemaining bool
+	reset        time.Time
+	pausedUntil  time.Time
+	backoffs     int // rate-limit responses in a row without retry-after or reset
+	limited      int // rate-limit responses
 }
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound    = errors.New("not found")
+	ErrForbidden   = errors.New("forbidden")
+	ErrRateLimited = errors.New("GitHub rate limit: calls paused")
+)
+
+// rateLimitReserve is the calls kept for writes: below it the router skips its load reads.
+const rateLimitReserve = 100
+
+func (g *GitHub) now() time.Time {
+	if g.Now != nil {
+		return g.Now()
+	}
+	return time.Now()
+}
+
+func (g *GitHub) log() *slog.Logger {
+	if g.Log != nil {
+		return g.Log
+	}
+	return slog.New(slog.DiscardHandler)
+}
 
 func (g *GitHub) do(ctx context.Context, method, path string, in any) (*http.Response, error) {
 	return g.request(ctx, method, path, in, true)
 }
 
-// request sends one API call; conditional GETs carry the cached ETag.
+// request sends one API call; conditional GETs carry the cached ETag. During a rate-limit
+// pause it sends nothing and returns ErrRateLimited.
 func (g *GitHub) request(ctx context.Context, method, path string, in any, conditional bool) (*http.Response, error) {
+	if err := g.checkPause(); err != nil {
+		return nil, fmt.Errorf("%s %s: %w", method, path, err)
+	}
 	tok, err := g.Tokens.Token(ctx)
 	if err != nil {
 		return nil, err
@@ -169,7 +208,94 @@ func (g *GitHub) request(ctx context.Context, method, path string, in any, condi
 		}
 		g.mu.Unlock()
 	}
-	return g.HTTP.Do(req)
+	resp, err := g.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if err := g.observe(resp); err != nil {
+		resp.Body.Close()
+		return nil, fmt.Errorf("%s %s: %w", method, path, err)
+	}
+	return resp, nil
+}
+
+// checkPause refuses a call during a rate-limit pause, and logs the end of one.
+func (g *GitHub) checkPause() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.pausedUntil.IsZero() {
+		return nil
+	}
+	if g.now().Before(g.pausedUntil) {
+		return fmt.Errorf("%w until %s", ErrRateLimited, g.pausedUntil.UTC().Format(time.RFC3339))
+	}
+	g.log().Info("GitHub rate-limit pause ended", "paused_until", g.pausedUntil.UTC().Format(time.RFC3339))
+	g.pausedUntil = time.Time{}
+	return nil
+}
+
+// observe records the rate-limit headers and, on a rate-limit response, starts a pause. A 403
+// for a missing permission is not a rate limit: the caller sees it as an ordinary error.
+func (g *GitHub) observe(resp *http.Response) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	h := resp.Header
+	if n, err := strconv.Atoi(h.Get("X-RateLimit-Remaining")); err == nil {
+		g.remaining, g.hasRemaining = n, true
+	}
+	if s, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+		g.reset = time.Unix(s, 0)
+	}
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
+		g.backoffs = 0
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	retryAfter, spent := h.Get("Retry-After"), h.Get("X-RateLimit-Remaining") == "0"
+	if resp.StatusCode == http.StatusForbidden && retryAfter == "" && !spent &&
+		!strings.Contains(strings.ToLower(string(body)), "rate limit") {
+		return nil
+	}
+	now := g.now()
+	var why string
+	// shortcut: retry-after as seconds only (what GitHub sends), not as an HTTP date.
+	if s, err := strconv.Atoi(retryAfter); err == nil {
+		g.pausedUntil, why = now.Add(time.Duration(s)*time.Second), "retry-after"
+	} else if spent && !g.reset.IsZero() {
+		g.pausedUntil, why = g.reset, "x-ratelimit-reset"
+	} else if now.Before(g.pausedUntil) {
+		why = "backoff, same burst" // requests in flight together: one pause, not one each
+	} else {
+		g.pausedUntil, why = now.Add(time.Minute<<min(g.backoffs, 6)), "backoff"
+		g.backoffs++
+	}
+	g.limited++
+	g.log().Warn("GitHub rate limit: pausing every GitHub call", "status", resp.Status, "why", why,
+		"until", g.pausedUntil.UTC().Format(time.RFC3339), "message", strings.TrimSpace(string(body)))
+	return fmt.Errorf("%s: %w until %s (%s)", resp.Status, ErrRateLimited, g.pausedUntil.UTC().Format(time.RFC3339), why)
+}
+
+// Paused reports whether a rate-limit pause holds every call back.
+func (g *GitHub) Paused() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.now().Before(g.pausedUntil)
+}
+
+// Low reports whether fewer than rateLimitReserve calls remain before the limit resets.
+func (g *GitHub) Low() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.hasRemaining && g.remaining < rateLimitReserve && g.now().Before(g.reset)
+}
+
+// RateLimit is the last x-ratelimit-remaining (ok false before one) and the rate-limit
+// responses so far.
+func (g *GitHub) RateLimit() (remaining int, ok bool, limited int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.remaining, g.hasRemaining, g.limited
 }
 
 // get returns the body of a GET, from the ETag cache on 304.
@@ -197,6 +323,9 @@ func (g *GitHub) get(ctx context.Context, path string, out any) error {
 		g.cache[path] = cached{etag: resp.Header.Get("ETag"), body: b}
 	case resp.StatusCode == http.StatusNotFound:
 		return fmt.Errorf("GET %s: %w", path, ErrNotFound)
+	case resp.StatusCode == http.StatusForbidden:
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("GET %s: %w: %s", path, ErrForbidden, msg)
 	default:
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("GET %s: %s: %s", path, resp.Status, msg)
@@ -204,12 +333,13 @@ func (g *GitHub) get(ctx context.Context, path string, out any) error {
 	return json.Unmarshal(b, out)
 }
 
-// PruneCache drops ETag entries no call used since the last prune (finished runs).
+// PruneCache drops ETag entries of runs no call used since the last prune (finished runs): the
+// only paths that grow without bound.
 func (g *GitHub) PruneCache() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for k := range g.cache {
-		if !g.used[k] {
+		if !g.used[k] && strings.Contains(k, "/actions/runs") {
 			delete(g.cache, k)
 		}
 	}
@@ -268,6 +398,126 @@ func (g *GitHub) VariableRepositories(ctx context.Context, name string) ([]strin
 	}
 }
 
+func (g *GitHub) repoVarsPath(repo string) string {
+	return "/repos/" + url.PathEscape(g.Org) + "/" + url.PathEscape(repo) + "/actions/variables"
+}
+
+// ManagedRepositories finds the repositories that have the repository variable name, with its
+// value: those the credentials see (an App: its installation's; a token: the organization's),
+// not archived. Each repository costs one ETag-cached GET of its variable list, which answers
+// 200 whether the variable exists or not.
+func (g *GitHub) ManagedRepositories(ctx context.Context, name string) (map[string]string, error) {
+	type repo struct {
+		Name     string `json:"name"`
+		Archived bool   `json:"archived"`
+	}
+	_, app := g.Tokens.(*AppToken)
+	var visible []string
+	for page := 1; ; page++ {
+		var out []repo
+		var err error
+		if app {
+			var inst struct {
+				Repos []repo `json:"repositories"`
+			}
+			err = g.get(ctx, "/installation/repositories?per_page=100&page="+strconv.Itoa(page), &inst)
+			out = inst.Repos
+		} else {
+			err = g.get(ctx, "/orgs/"+url.PathEscape(g.Org)+"/repos?type=all&per_page=100&page="+strconv.Itoa(page), &out)
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range out {
+			if !r.Archived {
+				visible = append(visible, r.Name)
+			}
+		}
+		if len(out) < 100 {
+			break
+		}
+	}
+	var (
+		mu       sync.Mutex
+		firstErr error
+		values   = map[string]string{}
+	)
+	parallel(visible, func(repo string) {
+		v, ok, err := g.repoVariable(ctx, repo, name)
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case err != nil && firstErr == nil:
+			firstErr = err
+		case ok:
+			values[repo] = v
+		}
+	})
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return values, nil
+}
+
+// repoVariable reads one repository's variable from its variable list; ok is false when it
+// has none, or when its variables are out of the credentials' reach.
+func (g *GitHub) repoVariable(ctx context.Context, repo, name string) (value string, ok bool, err error) {
+	for page := 1; ; page++ {
+		var out struct {
+			Variables []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+			} `json:"variables"`
+		}
+		err := g.get(ctx, g.repoVarsPath(repo)+"?per_page=30&page="+strconv.Itoa(page), &out)
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrForbidden) {
+			g.log().Warn("cannot read the repository's variables: not managed", "repo", repo, "err", err)
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		for _, v := range out.Variables {
+			if strings.EqualFold(v.Name, name) {
+				return v.Value, true, nil
+			}
+		}
+		if len(out.Variables) < 30 {
+			return "", false, nil
+		}
+	}
+}
+
+// SetRepoVariable changes a repository variable's value.
+func (g *GitHub) SetRepoVariable(ctx context.Context, repo, name, value string) error {
+	resp, err := g.do(ctx, http.MethodPatch, g.repoVarsPath(repo)+"/"+url.PathEscape(name), map[string]string{"name": name, "value": value})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("PATCH %s variable %s: %s: %s", repo, name, resp.Status, msg)
+	}
+	return nil
+}
+
+// parallel calls fn for every item, repoParallelism at a time, and waits for all of them.
+func parallel(items []string, fn func(string)) {
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, repoParallelism)
+	for _, it := range items {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			fn(it)
+		}()
+	}
+	wg.Wait()
+}
+
 // Job is the part of a workflow job the router reads.
 type Job struct {
 	ID         int64     `json:"id"`
@@ -277,6 +527,20 @@ type Job struct {
 	StartedAt  time.Time `json:"started_at"`
 	RunnerID   int64     `json:"runner_id"`
 	RunnerName string    `json:"runner_name"`
+	// For refused jobs (Refused).
+	Conclusion  string     `json:"conclusion"`
+	CompletedAt time.Time  `json:"completed_at"`
+	Steps       []struct{} `json:"steps"`
+}
+
+// Refused reports whether GitHub refused to start the job: it failed within a minute of its
+// creation, on no runner and with no step. GitHub does that to GitHub-hosted jobs when the
+// account has no minutes left or a billing problem ("The job was not started because recent
+// account payments have failed or your spending limit needs to be increased"). A job without
+// labels (a runs-on that failed to evaluate) doesn't count.
+func (j Job) Refused() bool {
+	return j.Status == "completed" && j.Conclusion == "failure" && j.RunnerID == 0 && j.RunnerName == "" &&
+		len(j.Steps) == 0 && len(j.Labels) > 0 && j.CompletedAt.Sub(j.CreatedAt) < time.Minute
 }
 
 // Started reports whether anything of the job has begun: a status other than queued, a runner
@@ -316,32 +580,32 @@ const repoParallelism = 8
 
 // ActiveRuns returns every queued or running workflow run in the repositories, with its jobs.
 func (g *GitHub) ActiveRuns(ctx context.Context, repos []string) ([]Run, error) {
+	return g.runsIn(ctx, repos, time.Time{}, "queued", "in_progress")
+}
+
+// FailedRuns returns the failed workflow runs created since the time given, with their jobs.
+func (g *GitHub) FailedRuns(ctx context.Context, repos []string, since time.Time) ([]Run, error) {
+	return g.runsIn(ctx, repos, since, "failure")
+}
+
+func (g *GitHub) runsIn(ctx context.Context, repos []string, since time.Time, statuses ...string) ([]Run, error) {
 	var (
 		mu       sync.Mutex
 		runs     []Run
 		firstErr error
-		wg       sync.WaitGroup
-		sem      = make(chan struct{}, repoParallelism)
 	)
-	for _, repo := range repos {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(repo string) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			rs, err := g.repoActiveRuns(ctx, repo)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				if firstErr == nil {
-					firstErr = err
-				}
-				return
+	parallel(repos, func(repo string) {
+		rs, err := g.repoRuns(ctx, repo, since, statuses...)
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
 			}
-			runs = append(runs, rs...)
-		}(repo)
-	}
-	wg.Wait()
+			return
+		}
+		runs = append(runs, rs...)
+	})
 	if firstErr != nil {
 		return nil, firstErr
 	}
@@ -369,11 +633,11 @@ func (g *GitHub) runsPath(repo string) string {
 	return "/repos/" + url.PathEscape(g.Org) + "/" + url.PathEscape(repo) + "/actions/runs"
 }
 
-func (g *GitHub) repoActiveRuns(ctx context.Context, repo string) ([]Run, error) {
+func (g *GitHub) repoRuns(ctx context.Context, repo string, since time.Time, statuses ...string) ([]Run, error) {
 	var out []Run
 	base := g.runsPath(repo)
 	seen := map[int64]bool{}
-	for _, status := range []string{"queued", "in_progress"} {
+	for _, status := range statuses {
 		var runs struct {
 			Runs []Run `json:"workflow_runs"`
 		}
@@ -381,7 +645,7 @@ func (g *GitHub) repoActiveRuns(ctx context.Context, repo string) ([]Run, error)
 			return nil, err
 		}
 		for _, r := range runs.Runs {
-			if seen[r.ID] {
+			if seen[r.ID] || r.CreatedAt.Before(since) {
 				continue
 			}
 			seen[r.ID] = true

@@ -77,10 +77,53 @@ runs already go elsewhere. A bare date means 00:00 UTC that day.
 
 ### Daily budget
 
-`dailyBudget` caps how long per UTC day the variable may point at the pool. It is a cap on
-*routing time*, not on billed minutes: 4 h of routing to `ubuntu-latest` can start many jobs
-that run longer. Once spent, the pool is skipped until 00:00 UTC and runs queue on the
-fail-safe pool instead. Keep a spending limit on the GitHub account as the hard backstop.
+`dailyBudget` caps the pool per UTC day. Once spent, the pool is skipped until 00:00 UTC and
+runs go down the list instead. What spends it, `budgetCounts`:
+
+- **`routing`** (default): the time the variable points at the pool. Not billed minutes: 4 h
+  of routing to `ubuntu-latest` can start many jobs that run longer, and with the pool first in
+  the list an idle day spends it too.
+- **`jobs`**: the pool's running jobs × time, an approximation of what GitHub bills. The router
+  counts from its polls: it misses GitHub's rounding of each job up to the minute, the
+  Windows and macOS multipliers, jobs in repositories it doesn't manage, and polls whose load
+  can't be read. Leave a margin. An idle day spends nothing.
+
+With **`budgetCarryOver: true`** what a day leaves unused carries over to the next days of the
+UTC month: by the end of day *d* the pool may have spent `dailyBudget` × *d*, so a day without
+CI leaves two days' budget for the next one. The month starts again at zero.
+
+Usage is kept in memory. A restart starts today's budget at zero; with carry-over it assumes
+the days before were spent (the router never overspends, but forgets the carry-over).
+
+```json
+{"name": "github", "value": "\"ubuntu-latest\"", "capacity": 2, "githubHosted": true,
+ "dailyBudget": "1h", "budgetCounts": "jobs", "budgetCarryOver": true}
+```
+
+That pool spends about 31 h of Linux job time a month at most, a margin under GitHub Free's
+2,000 minutes. Keep a spending limit on the GitHub account as the hard backstop.
+
+### Refused by GitHub
+
+When the account has no GitHub-hosted minutes left and no budget to pay for more, or a payment
+failed, GitHub doesn't queue hosted jobs: it fails them at once, with no runner and no step
+("The job was not started because recent account payments have failed or your spending limit
+needs to be increased"). The pool's load reads empty, so on load alone the router would keep
+sending runs there.
+
+While runs go to the GitHub-hosted pool, and for 15 minutes after, the router also reads the
+managed repositories' failed runs of the last 15 minutes (ETag-cached): a run fails only once
+its other jobs settle, sometimes minutes after its refused job. A job of the pool that failed within a minute of its
+creation, on no runner and with no step, takes the pool out **until 00:00 UTC on the 1st of
+next month** (when included minutes reset), or until the router restarts: restart it after
+raising the budget. A refusal from before the month turned doesn't count.
+`runner_router_pool_refused` shows it. A refused pool that is also the fail-safe pool still
+takes runs when nothing else qualifies: there is nowhere else to send them.
+
+With [re-routing](rerouting.md) on, each refused run (attempt 1, an event in `REROUTE_EVENTS`)
+is re-run once the variable (in repository scope, its repository's variable) holds the pool
+picked instead, so the CI run lands there instead of staying red. It is never re-run onto the
+refused pool.
 
 ### Stalled pools
 
@@ -108,6 +151,9 @@ spends money unattended. Pick the pool you control and trust, even if it's slow.
 - **Start:** the router reads the variable. If the value is one of the pools', it starts there
   (a router restarted on GitHub-hosted keeps charging that pool's budget). If not (a hand edit,
   a pool removed from the list), it starts on the fail-safe pool and the first tick writes it.
+  Repository scope: it starts on the pool most managed repositories hold.
+- **Managed repositories:** organization scope, those on the variable's repository list
+  (visibility `selected`); repository scope, those the credentials see that have the variable.
 - **Shutdown (SIGTERM/SIGINT):** the router sets the variable to the fail-safe pool, then exits.
   Give it 30 s (`stop_grace_period`, `terminationGracePeriodSeconds`). In dry-run mode it writes
   nothing.
@@ -123,8 +169,45 @@ spends money unattended. Pick the pool you control and trust, even if it's slow.
 
 ## What it costs in API calls
 
-Per tick: one call for the variable's repository list, two per managed repository (queued and
-in-progress runs), and one per active run for its jobs. Most answers are `304 Not Modified` and
-don't count against the rate limit. A GitHub App installation gets at least 5,000 requests per
-hour. With many busy repositories, raise `POLL_INTERVAL` and watch
-`runner_router_errors_total{op="load"}`.
+Per tick: one call for the variable's repository list (organization scope), two per managed
+repository (queued and in-progress runs), and one per active run for its jobs. Most answers are
+`304 Not Modified` and don't count against the rate limit. A GitHub App installation gets at
+least 5,000 requests per hour. Repository scope adds, every `VARIABLE_REFRESH`, one list of the
+installation's repositories and one variable list per repository (ETag-cached).
+
+### Rate limits
+
+The router obeys GitHub's answers: a `403`/`429` with `retry-after`, or with
+`x-ratelimit-remaining: 0`, pauses **every** call until the time GitHub gives
+(`retry-after` seconds, else `x-ratelimit-reset`); a secondary limit without either waits 1
+minute, doubling up to 64 minutes. A `403` for a missing permission is an error, not a pause. While
+fewer than 100 requests remain, load reads are skipped, so the blind rule decides, and the
+writes that keep the variable right still go through. `runner_router_rate_limit_remaining` and
+`runner_router_rate_limited_total` show it.
+
+### API budget
+
+A switch costs one write per managed repository (N; 1 in organization scope). GitHub allows 500
+variable writes an hour and 80 a minute; the router keeps to `VARIABLE_WRITES_PER_HOUR` (400)
+and 60 a minute, and a write over the budget waits for the next poll
+(`runner_router_repositories_lagging`). The reset on shutdown ignores the hourly budget and
+uses GitHub's 80 a minute; above 80 managed repositories it is partial, and the log names the
+repositories to set by hand. A rate-limit pause spends no budget.
+
+- **Hold:** a move *back up* the list waits N × 3600 / `VARIABLE_WRITES_PER_HOUR` seconds after
+  the last switch, so moves back up spend at most the hourly budget. A move down (the pool is full, stalled,
+  out of budget or past `until`) never waits.
+- **Read pacing:** the poll interval stretches to (2 × N + active runs) / `READS_PER_MINUTE`
+  minutes when that is longer than `POLL_INTERVAL`.
+
+| Managed repositories | Writes per switch | Hold | Poll (≈5 active runs, 15 s set) |
+| --- | --- | --- | --- |
+| 1 | 1 | 9 s | 15 s |
+| 10 | 10 | 1.5 min | 15 s |
+| 20 | 20 | 3 min | 15 s |
+| 50 | 50 | 7.5 min | 15 s |
+| 100 | 100 | 15 min | 21 s |
+| 300 | 300 (5 min at 60/min) | 45 min | 61 s |
+
+With `runner_router_effective_poll_seconds` and `runner_router_switch_hold_seconds` you see the
+values in use.

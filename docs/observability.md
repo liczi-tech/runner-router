@@ -26,8 +26,9 @@ Per pool (label `pool`):
 | `runner_router_pool_running_jobs` | gauge | jobs running on the pool |
 | `runner_router_pool_capacity` | gauge | jobs the pool runs at once |
 | `runner_router_pool_free_slots` | gauge | capacity − queued − running (negative while jobs queue) |
-| `runner_router_pool_budget_used_seconds` | gauge | routing time today (UTC), pools with a budget |
-| `runner_router_pool_budget_seconds` | gauge | the pool's daily budget |
+| `runner_router_pool_budget_used_seconds` | gauge | budget spent today (this month with `budgetCarryOver`), pools with a budget |
+| `runner_router_pool_budget_seconds` | gauge | the daily budget (with `budgetCarryOver`: what the month allows up to today) |
+| `runner_router_pool_refused` | gauge | 1 while GitHub refuses the pool's jobs: skipped until the next UTC month |
 
 Router-wide:
 
@@ -36,7 +37,15 @@ Router-wide:
 | `runner_router_info{variable,fail_safe,version}` | gauge | static configuration |
 | `runner_router_dry_run` | gauge | 1 in dry-run mode |
 | `runner_router_min_free` | gauge | `MIN_FREE` |
-| `runner_router_switches_total{to}` | counter | variable changes, by the pool switched to |
+| `runner_router_switches_total{to}` | counter | variable changes (repository scope: pick changes), by the pool switched to |
+| `runner_router_scope{scope}` | gauge | `VARIABLE_SCOPE` |
+| `runner_router_managed_repositories` | gauge | repositories the router steers |
+| `runner_router_repositories_lagging` | gauge | managed repositories not holding the pick yet (organization scope: 1 while the variable doesn't) |
+| `runner_router_variable_writes_total` | counter | variable writes |
+| `runner_router_rate_limit_remaining` | gauge | `x-ratelimit-remaining` of the last answer |
+| `runner_router_rate_limited_total` | counter | rate-limit answers obeyed (a pause) |
+| `runner_router_effective_poll_seconds` | gauge | the poll interval in use (stretched by `READS_PER_MINUTE`) |
+| `runner_router_switch_hold_seconds` | gauge | how long a move back up the list waits after a switch |
 | `runner_router_errors_total{op}` | counter | failed steps: `load`, `variable`, `reroute` |
 | `runner_router_last_success_timestamp_seconds` | gauge | last tick that read every pool's load |
 | `runner_router_reroute_enabled` | gauge | 1 while re-routing is on |
@@ -59,6 +68,8 @@ groups:
       - alert: RunnerRouterOnGitHubHosted        # GitHub minutes are being spent
         expr: max(runner_router_pool{github_hosted="true"}) == 1
         for: 1h
+      - alert: RunnerRouterPoolRefused           # GitHub refuses hosted jobs: minutes or billing
+        expr: max by (pool) (runner_router_pool_refused) == 1
       - alert: RunnerRouterPoolStalled           # a pool's runners take no jobs
         expr: max by (pool) (runner_router_pool_stalled) == 1
         for: 15m
@@ -66,6 +77,9 @@ groups:
         expr: time() - runner_router_last_success_timestamp_seconds > 600
               or absent(runner_router_last_success_timestamp_seconds)
         for: 10m
+      - alert: RunnerRouterRepositoriesLagging   # writes fail or the write budget is spent
+        expr: max(runner_router_repositories_lagging) > 0
+        for: 30m
       - alert: RunnerRouterRerunFailed           # a run left cancelled: re-run it by hand
         expr: increase(runner_router_reroute_rerun_failed_total[1h]) > 0
 ```
@@ -77,7 +91,12 @@ JSON lines on stdout (`log/slog`). The ones worth knowing:
 | `msg` | Meaning |
 | --- | --- |
 | `runner-router started` | the configuration it runs with |
-| `adopted variable` | the value it found at start, and the pool it starts on |
+| `adopted variable` / `adopted repository variables` | the value(s) it found at start, and the pool it starts on |
+| `repository opted in` / `repository opted out` | repository scope: a repository gained or lost the variable |
+| `repositories lag the pick` | repository scope: writes that failed or wait for the budget, by repository |
+| `GitHub rate limit: pausing every GitHub call` / `GitHub rate-limit pause ended` | a rate-limit answer, why and until when |
+| `GitHub refuses jobs on the GitHub-hosted pool …` | a refused job took the pool out, with the run and until when |
+| `refused run: re-running it on the pool picked instead` | re-routing re-runs a refused run |
 | `switching pool` | `from`, `to` and a `reason` such as `onprem 4/6 jobs (0 queued, 4 running, 2 free), the first pool with 2 free` |
 | `set variable` / `dry run: would set variable` | the write (or the write it would do) |
 | `router step failed` | `op` and `err`: a GitHub or listener read or write failed |

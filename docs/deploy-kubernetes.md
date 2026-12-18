@@ -40,14 +40,14 @@ release to `oci://ghcr.io/liczi-tech/charts/runner-router` and attached to the G
 
    ```bash
    helm install runner-router oci://ghcr.io/liczi-tech/charts/runner-router \
-     --version 0.1.0 -n runner-router -f values.yaml
+     --version 0.2.0 -n runner-router -f values.yaml
    kubectl -n runner-router logs deploy/runner-router -f
    ```
 
 4. Go live: `helm upgrade ... --set dryRun=false`.
 
 Without Helm at runtime (GitOps, plain kubectl), render once and commit the output:
-`helm template runner-router oci://ghcr.io/liczi-tech/charts/runner-router --version 0.1.0 -n runner-router -f values.yaml`.
+`helm template runner-router oci://ghcr.io/liczi-tech/charts/runner-router --version 0.2.0 -n runner-router -f values.yaml`.
 Argo CD and Flux can use the OCI chart directly.
 
 ## What the chart renders

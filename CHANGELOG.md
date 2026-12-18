@@ -6,6 +6,33 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
+### Added
+
+- `VARIABLE_SCOPE=repository`: one repository variable per repository, for GitHub Free
+  organizations with private repositories. Every repository the credentials see that has the
+  variable is managed; the token asks for repository *Variables* only.
+- API budget: `VARIABLE_WRITES_PER_HOUR` (400) and 60 writes a minute, a hold on moves back up
+  the list, and `READS_PER_MINUTE` (600) read pacing.
+- Refused GitHub-hosted jobs (no minutes left, a billing problem) take the GitHub-hosted pool
+  out until the next UTC month; with re-routing on, the refused runs are re-run on the pool
+  picked instead. Metric `runner_router_pool_refused`, Helm alert `RunnerRouterPoolRefused`.
+- Pool fields `budgetCounts` (`routing` or `jobs`: running jobs × time, about what GitHub bills) and
+  `budgetCarryOver` (unused budget carries over within the UTC month).
+- Metrics `runner_router_scope`, `_managed_repositories`, `_repositories_lagging`,
+  `_variable_writes_total`, `_rate_limit_remaining`, `_rate_limited_total`,
+  `_effective_poll_seconds`, `_switch_hold_seconds`; Helm alert `RunnerRouterRepositoriesLagging`.
+- `skills/runner-router-setup`: an agent skill that walks the setup end to end, with a script
+  that creates the GitHub App from a manifest and a proof workflow.
+- A logo: at the top of the README, and printed to stderr with the version on startup (stdout
+  stays JSON logs).
+
+### Changed
+
+- GitHub rate-limit answers pause every call until GitHub's time; load reads are skipped while
+  fewer than 100 requests remain.
+
 ## [0.1.0] - 2026-12-17
 
 First public release.
@@ -28,5 +55,6 @@ First public release.
 - Multi-platform image (linux/amd64, linux/arm64), Docker Compose file, Swarm stack, Helm chart
   with optional ServiceMonitor, PrometheusRule and NetworkPolicy.
 
-[Unreleased]: https://github.com/liczi-tech/runner-router/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/liczi-tech/runner-router/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/liczi-tech/runner-router/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/liczi-tech/runner-router/releases/tag/v0.1.0
