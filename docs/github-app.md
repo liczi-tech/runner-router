@@ -19,7 +19,14 @@ month instead, give the GitHub-hosted pool `"dailyBudget": "1h", "budgetCounts":
 
 ## Create the GitHub App
 
-Organization settings → Developer settings → GitHub Apps → **New GitHub App**:
+Quickest, from a manifest (one click on GitHub; Actions *read and write*, Variables for the
+scope you pass, no webhook; the key lands in `~/.runner-router/`, mode 0600):
+
+```bash
+python3 skills/runner-router-setup/scripts/create-github-app.py --org YOUR_ORG --scope repository
+```
+
+Or by hand: organization settings → Developer settings → GitHub Apps → **New GitHub App**:
 
 - **Webhook:** off (uncheck *Active*). The router polls; it receives nothing.
 - **Repository permissions:**

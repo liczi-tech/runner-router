@@ -101,6 +101,9 @@ Details: [how it works](docs/how-it-works.md).
 
 ## Quick start
 
+Using an AI coding agent? Point it at [skills/runner-router-setup](skills/runner-router-setup/SKILL.md):
+it walks the setup below with you and proves it with real jobs.
+
 1. **Create a GitHub App** with organization *Variables: read and write* and repository
    *Actions: read*, install it on your organization, and download a private key.
    See [docs/github-app.md](docs/github-app.md).

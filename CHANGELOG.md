@@ -21,6 +21,8 @@ All notable changes are documented here. The format follows
 - Metrics `runner_router_scope`, `_managed_repositories`, `_repositories_lagging`,
   `_variable_writes_total`, `_rate_limit_remaining`, `_rate_limited_total`,
   `_effective_poll_seconds`, `_switch_hold_seconds`; Helm alert `RunnerRouterRepositoriesLagging`.
+- `skills/runner-router-setup`: an agent skill that walks the setup end to end, with a script
+  that creates the GitHub App from a manifest and a proof workflow.
 - A logo: at the top of the README, and printed to stderr with the version on startup (stdout
   stays JSON logs).
 
