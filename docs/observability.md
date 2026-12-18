@@ -26,8 +26,9 @@ Per pool (label `pool`):
 | `runner_router_pool_running_jobs` | gauge | jobs running on the pool |
 | `runner_router_pool_capacity` | gauge | jobs the pool runs at once |
 | `runner_router_pool_free_slots` | gauge | capacity − queued − running (negative while jobs queue) |
-| `runner_router_pool_budget_used_seconds` | gauge | routing time today (UTC), pools with a budget |
-| `runner_router_pool_budget_seconds` | gauge | the pool's daily budget |
+| `runner_router_pool_budget_used_seconds` | gauge | budget spent today (this month with `budgetCarryOver`), pools with a budget |
+| `runner_router_pool_budget_seconds` | gauge | the daily budget (with `budgetCarryOver`: what the month allows up to today) |
+| `runner_router_pool_refused` | gauge | 1 while GitHub refuses the pool's jobs: skipped until the next UTC month |
 
 Router-wide:
 
@@ -67,6 +68,8 @@ groups:
       - alert: RunnerRouterOnGitHubHosted        # GitHub minutes are being spent
         expr: max(runner_router_pool{github_hosted="true"}) == 1
         for: 1h
+      - alert: RunnerRouterPoolRefused           # GitHub refuses hosted jobs: minutes or billing
+        expr: max by (pool) (runner_router_pool_refused) == 1
       - alert: RunnerRouterPoolStalled           # a pool's runners take no jobs
         expr: max by (pool) (runner_router_pool_stalled) == 1
         for: 15m
@@ -92,6 +95,8 @@ JSON lines on stdout (`log/slog`). The ones worth knowing:
 | `repository opted in` / `repository opted out` | repository scope: a repository gained or lost the variable |
 | `repositories lag the pick` | repository scope: writes that failed or wait for the budget, by repository |
 | `GitHub rate limit: pausing every GitHub call` / `GitHub rate-limit pause ended` | a rate-limit answer, why and until when |
+| `GitHub refuses jobs on the GitHub-hosted pool …` | a refused job took the pool out, with the run and until when |
+| `refused run: re-running it on the pool picked instead` | re-routing re-runs a refused run |
 | `switching pool` | `from`, `to` and a `reason` such as `onprem 4/6 jobs (0 queued, 4 running, 2 free), the first pool with 2 free` |
 | `set variable` / `dry run: would set variable` | the write (or the write it would do) |
 | `router step failed` | `op` and `err`: a GitHub or listener read or write failed |

@@ -77,10 +77,52 @@ runs already go elsewhere. A bare date means 00:00 UTC that day.
 
 ### Daily budget
 
-`dailyBudget` caps how long per UTC day the variable may point at the pool. It is a cap on
-*routing time*, not on billed minutes: 4 h of routing to `ubuntu-latest` can start many jobs
-that run longer. Once spent, the pool is skipped until 00:00 UTC and runs queue on the
-fail-safe pool instead. Keep a spending limit on the GitHub account as the hard backstop.
+`dailyBudget` caps the pool per UTC day. Once spent, the pool is skipped until 00:00 UTC and
+runs go down the list instead. What spends it, `budgetCounts`:
+
+- **`routing`** (default): the time the variable points at the pool. Not billed minutes: 4 h
+  of routing to `ubuntu-latest` can start many jobs that run longer, and with the pool first in
+  the list an idle day spends it too.
+- **`jobs`**: the pool's running jobs × time, an approximation of what GitHub bills. The router
+  counts from its polls: it misses GitHub's rounding of each job up to the minute, the
+  Windows and macOS multipliers, jobs in repositories it doesn't manage, and polls whose load
+  can't be read. Leave a margin. An idle day spends nothing.
+
+With **`budgetCarryOver: true`** what a day leaves unused carries over to the next days of the
+UTC month: by the end of day *d* the pool may have spent `dailyBudget` × *d*, so a day without
+CI leaves two days' budget for the next one. The month starts again at zero.
+
+Usage is kept in memory. A restart starts today's budget at zero; with carry-over it assumes
+the days before were spent (the router never overspends, but forgets the carry-over).
+
+```json
+{"name": "github", "value": "\"ubuntu-latest\"", "capacity": 2, "githubHosted": true,
+ "dailyBudget": "1h", "budgetCounts": "jobs", "budgetCarryOver": true}
+```
+
+That pool spends about 31 h of Linux job time a month at most, a margin under GitHub Free's
+2,000 minutes. Keep a spending limit on the GitHub account as the hard backstop.
+
+### Refused by GitHub
+
+When the account has no GitHub-hosted minutes left and no budget to pay for more, or a payment
+failed, GitHub doesn't queue hosted jobs: it fails them at once, with no runner and no step
+("The job was not started because recent account payments have failed or your spending limit
+needs to be increased"). The pool's load reads empty, so on load alone the router would keep
+sending runs there.
+
+While runs go to the GitHub-hosted pool, the router also reads the managed repositories' failed
+runs of the last 15 minutes (ETag-cached). A job of the pool that failed within a minute of its
+creation, on no runner and with no step, takes the pool out **until 00:00 UTC on the 1st of
+next month** (when included minutes reset), or until the router restarts: restart it after
+raising the budget. A refusal from before the month turned doesn't count.
+`runner_router_pool_refused` shows it. A refused pool that is also the fail-safe pool still
+takes runs when nothing else qualifies: there is nowhere else to send them.
+
+With [re-routing](rerouting.md) on, each refused run (attempt 1, an event in `REROUTE_EVENTS`)
+is re-run once the variable (in repository scope, its repository's variable) holds the pool
+picked instead, so the CI run lands there instead of staying red. It is never re-run onto the
+refused pool.
 
 ### Stalled pools
 

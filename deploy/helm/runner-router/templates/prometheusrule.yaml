@@ -20,6 +20,13 @@ spec:
           annotations:
             summary: New CI runs have gone to GitHub-hosted runners for {{ .Values.prometheusRule.githubHostedFor }}
             description: Every self-hosted pool before the GitHub-hosted one has been full or skipped. Check runner_router_pool_eligible and the pools' runners before raising capacity.
+        - alert: RunnerRouterPoolRefused
+          expr: max by (pool) (runner_router_pool_refused) == 1
+          labels:
+            severity: warning
+          annotations:
+            summary: GitHub refuses GitHub-hosted jobs; the router skips that pool until the next month
+            description: The account has no GitHub-hosted minutes left or a billing problem. Raise the Actions budget and restart the router, or let it come back on the 1st.
         - alert: RunnerRouterPoolStalled
           expr: max by (pool) (runner_router_pool_stalled) == 1
           for: {{ .Values.prometheusRule.stalledFor }}

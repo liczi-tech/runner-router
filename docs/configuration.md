@@ -52,12 +52,14 @@ A JSON array, **most preferred first**.
 | `listenerMetricsUrl` | with `listener` | the listener's `/metrics` URL |
 | `githubHosted` | | `true` for GitHub's machines: counts every job that targets no other pool and doesn't ask for `self-hosted`; at most one pool |
 | `until` | | RFC 3339 date-time, or a date (00:00 UTC that day); from then on the pool is skipped |
-| `dailyBudget` | | how long per UTC day the variable may point at the pool (`4h`) |
+| `dailyBudget` | | the pool's budget per UTC day (`4h`), see [how-it-works.md](how-it-works.md#daily-budget) |
+| `budgetCounts` | | what spends `dailyBudget`: `routing` (default), the time the variable points at the pool; or `jobs`, the pool's running jobs × time (about what GitHub bills) |
+| `budgetCarryOver` | | `true`: what a day leaves unused carries over to the next days of the UTC month |
 
 The router refuses: unknown fields, duplicate names or values (including `"x"` and `["x"]`,
 which target the same runners), a value that isn't a JSON string or an array of strings, two
-GitHub-hosted pools, a listener pool without its URL, and a fail-safe pool that ends or has a
-budget.
+GitHub-hosted pools, a listener pool without its URL, a fail-safe pool that ends or has a
+budget, and `budgetCounts` or `budgetCarryOver` without `dailyBudget`.
 
 ### Writing `value`
 

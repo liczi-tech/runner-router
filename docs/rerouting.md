@@ -10,6 +10,9 @@ a pool with room. Re-routing moves such a run: it cancels the run and re-runs it
 attempt reads the variable again. In repository scope a run is re-routed only once its own
 repository's variable holds the target's value.
 
+Runs GitHub refused on the GitHub-hosted pool (no minutes left, a billing problem) are re-run
+the same way, without a cancel: see [Refused by GitHub](how-it-works.md#refused-by-github).
+
 ```mermaid
 sequenceDiagram
     autonumber

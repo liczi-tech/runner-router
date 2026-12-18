@@ -273,13 +273,17 @@ type Router struct {
 	nWrites    int
 	passRepos  int // repositories and active runs of the last load pass, for read pacing
 	passRuns   int
-	effPoll    time.Duration
+	lastRepos  []string // the managed repositories of the last load pass
+	// refusedRuns: runs with a refused job already handled, by when; kept for refusedWindow.
+	refusedRuns map[int64]time.Time
+	hostedAt    time.Time // the last tick that left new runs on the GitHub-hosted pool
+	effPoll     time.Duration
 }
 
 func NewRouter(cfg Config, gh *GitHub, h *http.Client, log *slog.Logger) *Router {
 	r := &Router{cfg: cfg, gh: gh, http: h, hosted: githubHostedIndex(cfg.Pools), log: log,
 		switches: map[string]int{}, errorsByOp: map[string]int{}, rr: newRerouteState(),
-		now: time.Now, effPoll: cfg.Poll}
+		now: time.Now, effPoll: cfg.Poll, refusedRuns: map[int64]time.Time{}}
 	for _, p := range cfg.Pools {
 		r.labels = append(r.labels, p.Labels)
 	}
@@ -361,7 +365,7 @@ func (r *Router) activeRuns(ctx context.Context) ([]Run, error) {
 		return nil, err
 	}
 	r.mu.Lock()
-	r.passRepos, r.passRuns = len(repos), len(runs)
+	r.passRepos, r.passRuns, r.lastRepos = len(repos), len(runs), repos
 	r.mu.Unlock()
 	return runs, nil
 }
@@ -416,10 +420,21 @@ func (r *Router) Tick(ctx context.Context) {
 
 	loads, runs := r.loads(ctx)
 	r.mu.Lock()
+	// GitHub refuses a hosted job seconds after its run is created: look while runs went there.
+	check := r.hosted >= 0 && (r.decider.Current() == r.hosted || now.Sub(r.hostedAt) < 3*r.effPoll || r.lagging() > 0)
+	repos := r.lastRepos
+	r.mu.Unlock()
+	if check && !r.gh.Low() {
+		r.checkRefused(ctx, now, repos)
+	}
+	r.mu.Lock()
 	r.decider.Hold = switchHold(r.managedRepos(), r.cfg.WritesPerHour)
 	before := r.decider.Current()
 	pool, reason := r.decider.Tick(now, loads)
 	r.lastLoads = loads
+	if pool == r.hosted {
+		r.hostedAt = now
+	}
 	r.effPoll = effectivePoll(r.cfg.Poll, r.passRepos, r.passRuns, r.cfg.ReadsPerMinute)
 	known, knownAt := r.known, r.knownAt
 	r.mu.Unlock()
@@ -580,18 +595,22 @@ func (r *Router) metrics(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprintf(w, "runner_router_pool_free_slots{pool=%q} %d\n", p.Name, r.lastLoads[i].Free())
 		}
 	}
+	gauge("runner_router_pool_refused", "1 while GitHub refuses the pool's jobs (no minutes left, a billing problem): skipped until the next UTC month.")
+	for i, p := range r.cfg.Pools {
+		fmt.Fprintf(w, "runner_router_pool_refused{pool=%q} %d\n", p.Name, b(r.decider.Refused(i)))
+	}
 	gauge("runner_router_min_free", "Free slots a pool needs to be picked.")
 	fmt.Fprintf(w, "runner_router_min_free %d\n", r.cfg.Decide.MinFree)
-	gauge("runner_router_pool_budget_used_seconds", "Seconds on the pool in the current UTC day, for pools with a daily budget.")
+	gauge("runner_router_pool_budget_used_seconds", "Budget spent today (this month with budgetCarryOver), for pools with a daily budget.")
 	for i, p := range r.cfg.Pools {
 		if p.DailyBudget > 0 {
 			fmt.Fprintf(w, "runner_router_pool_budget_used_seconds{pool=%q} %.0f\n", p.Name, r.decider.BudgetUsed(i).Seconds())
 		}
 	}
-	gauge("runner_router_pool_budget_seconds", "The pool's daily budget.")
-	for _, p := range r.cfg.Pools {
+	gauge("runner_router_pool_budget_seconds", "The pool's budget: daily, or with budgetCarryOver what the month allows up to today.")
+	for i, p := range r.cfg.Pools {
 		if p.DailyBudget > 0 {
-			fmt.Fprintf(w, "runner_router_pool_budget_seconds{pool=%q} %.0f\n", p.Name, p.DailyBudget.Seconds())
+			fmt.Fprintf(w, "runner_router_pool_budget_seconds{pool=%q} %.0f\n", p.Name, r.decider.BudgetLimit(i, r.lastTick).Seconds())
 		}
 	}
 	fmt.Fprintf(w, "# HELP runner_router_switches_total Variable changes (repository scope: pick changes), by the pool switched to.\n# TYPE runner_router_switches_total counter\n")

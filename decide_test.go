@@ -343,3 +343,75 @@ func TestForcedMovesIgnoreHold(t *testing.T) {
 		t.Fatalf("blind for BLIND_AFTER: up to the fail-safe pool despite the hold, got %s", name(chainCfg, p))
 	}
 }
+
+// GitHub refused a job on the pool (no minutes left, a failed payment): skipped until the
+// time given, then eligible again.
+func TestRefusedPoolSkippedUntilGiven(t *testing.T) {
+	d := NewDecider(chainCfg, gh)
+	nextMonth := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	d.Refuse(gh, nextMonth)
+	p, why := d.Tick(at(0), chain(12, 9, 0))
+	if p != onprem || why == "" || d.Eligible(gh) || !d.Refused(gh) {
+		t.Fatalf("refused ubuntu-latest: want the fail-safe pool, got %s %q", name(chainCfg, p), why)
+	}
+	if p, _ := d.Tick(nextMonth, chain(12, 9, 0)); p != gh || d.Refused(gh) {
+		t.Fatalf("at the time given ubuntu-latest is eligible again, got %s", name(chainCfg, p))
+	}
+}
+
+// budgetCounts jobs: only the pool's running jobs spend the budget (job x time), idle time on
+// the pool spends nothing.
+func TestBudgetCountsJobs(t *testing.T) {
+	cfg := chainCfg
+	cfg.Pools = []PoolRule{{Name: "ubuntu-latest", DailyBudget: time.Hour, BudgetJobs: true}, chainCfg.Pools[1]}
+	cfg.FailSafe = 1
+	d := NewDecider(cfg, 0)
+	idle := []*Load{load(0, 20), load(0, 6)}
+	for s := 0; s <= 7200; s += 60 {
+		d.Tick(at(s), idle)
+	}
+	if used := d.BudgetUsed(0); used != 0 {
+		t.Fatalf("two idle hours on the pool spend nothing, used %s", used)
+	}
+	busy := []*Load{load(2, 20), load(0, 6)} // 2 jobs running: 1 h of budget in 30 min
+	var p int
+	for s := 7260; s <= 7200+1800; s += 60 {
+		p, _ = d.Tick(at(s), busy)
+	}
+	if p != 1 || d.BudgetUsed(0) != time.Hour {
+		t.Fatalf("2 jobs x 30 min spend the 1 h budget: want the fail-safe pool, got %s (used %s)", name(cfg, p), d.BudgetUsed(0))
+	}
+}
+
+// budgetCarryOver: what a day leaves unused carries over to the next days of the UTC month.
+// The month starts again at zero, and a router started mid-month gets one day's budget.
+func TestBudgetCarryOver(t *testing.T) {
+	cfg := chainCfg
+	cfg.Pools = []PoolRule{{Name: "ubuntu-latest", DailyBudget: time.Hour, BudgetJobs: true, BudgetCarryOver: true}, chainCfg.Pools[1]}
+	cfg.FailSafe = 1
+	day := func(d, h int) time.Time { return time.Date(2026, 12, d, h, 0, 0, 0, time.UTC) }
+	// busyUntil: idle at from, then one job running, a tick a minute, until to.
+	busyUntil := func(d *Decider, from, to time.Time) int {
+		p, _ := d.Tick(from, []*Load{load(0, 20), load(0, 6)})
+		for t := from.Add(time.Minute); !t.After(to); t = t.Add(time.Minute) {
+			p, _ = d.Tick(t, []*Load{load(1, 20), load(0, 6)})
+		}
+		return p
+	}
+	d := NewDecider(cfg, 0)
+	d.Tick(day(10, 8), []*Load{load(0, 20), load(0, 6)}) // started on the 10th: one day's budget
+	if p := busyUntil(d, day(10, 9), day(10, 10)); p != 1 {
+		t.Fatalf("started mid-month: 1 h on the 10th, then the fail-safe pool, got %s (used %s)", name(cfg, p), d.BudgetUsed(0))
+	}
+	d.Tick(day(11, 0), []*Load{load(0, 20), load(0, 6)}) // the 11th: no CI all day
+	if p := busyUntil(d, day(12, 9), day(12, 11).Add(-time.Minute)); p != 0 {
+		t.Fatalf("the 11th's unused hour carries over: 2 h on the 12th, got %s (used %s)", name(cfg, p), d.BudgetUsed(0))
+	}
+	if p := busyUntil(d, day(12, 11), day(12, 12)); p != 1 {
+		t.Fatalf("after 2 h on the 12th the budget is spent, got %s", name(cfg, p))
+	}
+	jan := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	if p, _ := d.Tick(jan, []*Load{load(0, 20), load(0, 6)}); p != 0 || d.BudgetUsed(0) != 0 {
+		t.Fatalf("a new month starts at zero, got %s (used %s)", name(cfg, p), d.BudgetUsed(0))
+	}
+}

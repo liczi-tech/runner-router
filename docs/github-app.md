@@ -11,10 +11,11 @@ steers one repository variable per repository instead (see
 [Repository scope](#repository-scope) below).
 
 Free gives private repositories **2,000 GitHub-hosted minutes a month**. When they run out and
-the Actions budget is $0, hosted jobs fail at once ("recent account payments have failed or your
-spending limit needs to be increased") instead of queueing, so the router can't see it: give
-the GitHub-hosted pool a `dailyBudget` (about 1h a day stays within 2,000 minutes at one job at a
-time) and keep a self-hosted pool as the fail-safe.
+the Actions budget is $0, GitHub refuses hosted jobs ("recent account payments have failed or
+your spending limit needs to be increased"); the router then skips the pool until the next
+month ([Refused by GitHub](how-it-works.md#refused-by-github)). To spread the minutes over the
+month instead, give the GitHub-hosted pool `"dailyBudget": "1h", "budgetCounts": "jobs",
+"budgetCarryOver": true`, and keep a self-hosted pool as the fail-safe.
 
 ## Create the GitHub App
 

@@ -33,6 +33,9 @@ type Pool struct {
 	GitHubHosted bool
 	Until        time.Time
 	DailyBudget  time.Duration
+	// BudgetJobs: the budget counts running jobs x time (budgetCounts jobs), not routing time.
+	BudgetJobs      bool
+	BudgetCarryOver bool
 }
 
 // poolJSON is one POOLS entry as written in the configuration.
@@ -45,6 +48,8 @@ type poolJSON struct {
 	GitHubHosted       bool   `json:"githubHosted"`
 	Until              string `json:"until"`
 	DailyBudget        string `json:"dailyBudget"`
+	BudgetCounts       string `json:"budgetCounts"`
+	BudgetCarryOver    bool   `json:"budgetCarryOver"`
 }
 
 // parseUntil reads an RFC 3339 date-time, or a bare date meaning 00:00 UTC that day.
@@ -146,6 +151,15 @@ func parsePools(raw, failSafe string) ([]Pool, int, error) {
 				bad("dailyBudget: %q is not a positive duration", pj.DailyBudget)
 			}
 		}
+		switch {
+		case pj.BudgetCounts != "" && pj.BudgetCounts != "routing" && pj.BudgetCounts != "jobs":
+			bad("budgetCounts must be routing or jobs, got %q", pj.BudgetCounts)
+		case pj.BudgetCounts != "" && pj.DailyBudget == "":
+			bad("budgetCounts needs dailyBudget")
+		case pj.BudgetCarryOver && pj.DailyBudget == "":
+			bad("budgetCarryOver needs dailyBudget")
+		}
+		p.BudgetJobs, p.BudgetCarryOver = pj.BudgetCounts == "jobs", pj.BudgetCarryOver
 		pools = append(pools, p)
 	}
 	// Two GitHub-hosted pools would both claim every job that targets no self-hosted pool.
@@ -198,7 +212,7 @@ func githubHostedIndex(pools []Pool) int {
 func decideRules(pools []Pool) []PoolRule {
 	rules := make([]PoolRule, len(pools))
 	for i, p := range pools {
-		rules[i] = PoolRule{Name: p.Name, Until: p.Until, DailyBudget: p.DailyBudget}
+		rules[i] = PoolRule{Name: p.Name, Until: p.Until, DailyBudget: p.DailyBudget, BudgetJobs: p.BudgetJobs, BudgetCarryOver: p.BudgetCarryOver}
 	}
 	return rules
 }

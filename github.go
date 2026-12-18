@@ -527,6 +527,20 @@ type Job struct {
 	StartedAt  time.Time `json:"started_at"`
 	RunnerID   int64     `json:"runner_id"`
 	RunnerName string    `json:"runner_name"`
+	// For refused jobs (Refused).
+	Conclusion  string     `json:"conclusion"`
+	CompletedAt time.Time  `json:"completed_at"`
+	Steps       []struct{} `json:"steps"`
+}
+
+// Refused reports whether GitHub refused to start the job: it failed within a minute of its
+// creation, on no runner and with no step. GitHub does that to GitHub-hosted jobs when the
+// account has no minutes left or a billing problem ("The job was not started because recent
+// account payments have failed or your spending limit needs to be increased"). A job without
+// labels (a runs-on that failed to evaluate) doesn't count.
+func (j Job) Refused() bool {
+	return j.Status == "completed" && j.Conclusion == "failure" && j.RunnerID == 0 && j.RunnerName == "" &&
+		len(j.Steps) == 0 && len(j.Labels) > 0 && j.CompletedAt.Sub(j.CreatedAt) < time.Minute
 }
 
 // Started reports whether anything of the job has begun: a status other than queued, a runner
@@ -566,13 +580,22 @@ const repoParallelism = 8
 
 // ActiveRuns returns every queued or running workflow run in the repositories, with its jobs.
 func (g *GitHub) ActiveRuns(ctx context.Context, repos []string) ([]Run, error) {
+	return g.runsIn(ctx, repos, time.Time{}, "queued", "in_progress")
+}
+
+// FailedRuns returns the failed workflow runs created since the time given, with their jobs.
+func (g *GitHub) FailedRuns(ctx context.Context, repos []string, since time.Time) ([]Run, error) {
+	return g.runsIn(ctx, repos, since, "failure")
+}
+
+func (g *GitHub) runsIn(ctx context.Context, repos []string, since time.Time, statuses ...string) ([]Run, error) {
 	var (
 		mu       sync.Mutex
 		runs     []Run
 		firstErr error
 	)
 	parallel(repos, func(repo string) {
-		rs, err := g.repoActiveRuns(ctx, repo)
+		rs, err := g.repoRuns(ctx, repo, since, statuses...)
 		mu.Lock()
 		defer mu.Unlock()
 		if err != nil {
@@ -610,11 +633,11 @@ func (g *GitHub) runsPath(repo string) string {
 	return "/repos/" + url.PathEscape(g.Org) + "/" + url.PathEscape(repo) + "/actions/runs"
 }
 
-func (g *GitHub) repoActiveRuns(ctx context.Context, repo string) ([]Run, error) {
+func (g *GitHub) repoRuns(ctx context.Context, repo string, since time.Time, statuses ...string) ([]Run, error) {
 	var out []Run
 	base := g.runsPath(repo)
 	seen := map[int64]bool{}
-	for _, status := range []string{"queued", "in_progress"} {
+	for _, status := range statuses {
 		var runs struct {
 			Runs []Run `json:"workflow_runs"`
 		}
@@ -622,7 +645,7 @@ func (g *GitHub) repoActiveRuns(ctx context.Context, repo string) ([]Run, error)
 			return nil, err
 		}
 		for _, r := range runs.Runs {
-			if seen[r.ID] {
+			if seen[r.ID] || r.CreatedAt.Before(since) {
 				continue
 			}
 			seen[r.ID] = true

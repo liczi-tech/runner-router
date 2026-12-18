@@ -22,8 +22,13 @@ type PoolRule struct {
 	Name string
 	// Until ends the pool (a borrowed server): from then on it is skipped. Zero = no end.
 	Until time.Time
-	// DailyBudget caps the time per UTC day the variable may point at the pool. 0 = no cap.
+	// DailyBudget caps the pool's time per UTC day. 0 = no cap.
 	DailyBudget time.Duration
+	// BudgetJobs counts the pool's running jobs x time (what GitHub bills) instead of the time
+	// the variable points at the pool.
+	BudgetJobs bool
+	// BudgetCarryOver carries what a day leaves unused over to the next days of the UTC month.
+	BudgetCarryOver bool
 }
 
 // DecideConfig holds the ordered pool list (most preferred first) and the rules of the pick.
@@ -46,7 +51,9 @@ type DecideConfig struct {
 type poolState struct {
 	idleSince  time.Time // continuously jobs queued and none running since
 	stalled    bool
-	budgetUsed time.Duration
+	budgetUsed time.Duration // today, or this month with carry-over
+	// refusedUntil: GitHub refused the pool's jobs (no minutes left, a failed payment).
+	refusedUntil time.Time
 }
 
 // Decider is the pure state machine: no I/O, so every transition is unit-tested.
@@ -76,8 +83,30 @@ func NewDecider(cfg DecideConfig, start int) *Decider {
 // Current is the index of the pool new runs go to.
 func (d *Decider) Current() int { return d.current }
 
-// BudgetUsed is the time spent on pool i in the current UTC day.
+// BudgetUsed is pool i's budget spent today, or this month with carry-over.
 func (d *Decider) BudgetUsed(i int) time.Duration { return d.pools[i].budgetUsed }
+
+// BudgetLimit is what pool i may spend by the end of the day at now: its daily budget, or with
+// carry-over the daily budget times the day of the month.
+func (d *Decider) BudgetLimit(i int, now time.Time) time.Duration {
+	p := d.cfg.Pools[i]
+	if p.BudgetCarryOver {
+		return p.DailyBudget * time.Duration(now.UTC().Day())
+	}
+	return p.DailyBudget
+}
+
+// Refuse skips pool i until the time given: GitHub refuses its jobs. false when it already was.
+func (d *Decider) Refuse(i int, until time.Time) bool {
+	if d.pools[i].refusedUntil.Equal(until) {
+		return false
+	}
+	d.pools[i].refusedUntil = until
+	return true
+}
+
+// Refused reports whether pool i is skipped at the last tick because GitHub refuses its jobs.
+func (d *Decider) Refused(i int) bool { return d.lastTick.Before(d.pools[i].refusedUntil) }
 
 // Stalled reports whether pool i is skipped because its runners do not pick up jobs.
 func (d *Decider) Stalled(i int) bool { return d.pools[i].stalled }
@@ -93,23 +122,46 @@ func (d *Decider) ineligible(i int, now time.Time) string {
 		return fmt.Sprintf("past its end %s", p.Until.UTC().Format(time.RFC3339))
 	case d.pools[i].stalled:
 		return fmt.Sprintf("stalled (jobs queued, none running for %s)", d.cfg.StallAfter)
-	case p.DailyBudget > 0 && d.pools[i].budgetUsed >= p.DailyBudget:
-		return fmt.Sprintf("out of its daily budget %s", p.DailyBudget)
+	case now.Before(d.pools[i].refusedUntil):
+		return fmt.Sprintf("refused by GitHub (no minutes left or a billing problem) until %s", d.pools[i].refusedUntil.UTC().Format(time.RFC3339))
+	case p.DailyBudget > 0 && d.pools[i].budgetUsed >= d.BudgetLimit(i, now):
+		return fmt.Sprintf("out of its budget %s", d.BudgetLimit(i, now))
 	}
 	return ""
 }
 
-// account charges the time since the last tick to the current pool's budget. A new UTC day
-// starts every budget at zero.
-func (d *Decider) account(now time.Time) {
+// account charges the time since the last tick: to the current pool, or to every pool that
+// counts jobs, times its running jobs. A new UTC day starts every budget at zero; with
+// carry-over, a new UTC month does.
+func (d *Decider) account(now time.Time, loads []*Load) {
 	day := now.UTC().Format("2006-01-02")
 	if day != d.budgetDay {
+		first, newMonth := d.budgetDay == "", d.budgetDay == "" || day[:7] != d.budgetDay[:7]
 		d.budgetDay = day
-		for i := range d.pools {
-			d.pools[i].budgetUsed = 0
+		for i, p := range d.cfg.Pools {
+			switch {
+			case p.BudgetCarryOver && first:
+				// shortcut: usage is kept in memory, so a router started mid-month assumes the days
+				// before were spent (never overspends, forgets the carry-over); persist it if
+				// restarts are frequent.
+				d.pools[i].budgetUsed = p.DailyBudget * time.Duration(now.UTC().Day()-1)
+			case !p.BudgetCarryOver || newMonth:
+				d.pools[i].budgetUsed = 0
+			}
 		}
-	} else if d.cfg.Pools[d.current].DailyBudget > 0 && !d.lastTick.IsZero() && now.After(d.lastTick) {
-		d.pools[d.current].budgetUsed += now.Sub(d.lastTick)
+	} else if !d.lastTick.IsZero() && now.After(d.lastTick) {
+		dt := now.Sub(d.lastTick)
+		for i, p := range d.cfg.Pools {
+			switch {
+			case p.DailyBudget == 0:
+			case p.BudgetJobs:
+				if i < len(loads) && loads[i] != nil {
+					d.pools[i].budgetUsed += dt * time.Duration(loads[i].Running)
+				}
+			case i == d.current:
+				d.pools[i].budgetUsed += dt
+			}
+		}
 	}
 	d.lastTick = now
 }
@@ -164,7 +216,7 @@ func (d *Decider) switchTo(i int) int {
 // Tick takes every pool's load (in pool order; nil where it could not be read) and returns the
 // pool new runs should go to, with a reason when it changed.
 func (d *Decider) Tick(now time.Time, loads []*Load) (int, string) {
-	d.account(now)
+	d.account(now, loads)
 	for i, l := range loads {
 		if l != nil && i < len(d.pools) {
 			d.observe(i, now, l)

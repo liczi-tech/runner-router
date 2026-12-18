@@ -13,6 +13,11 @@ All notable changes are documented here. The format follows
   variable is managed; the token asks for repository *Variables* only.
 - API budget: `VARIABLE_WRITES_PER_HOUR` (400) and 60 writes a minute, a hold on moves back up
   the list, and `READS_PER_MINUTE` (600) read pacing.
+- Refused GitHub-hosted jobs (no minutes left, a billing problem) take the GitHub-hosted pool
+  out until the next UTC month; with re-routing on, the refused runs are re-run on the pool
+  picked instead. Metric `runner_router_pool_refused`, Helm alert `RunnerRouterPoolRefused`.
+- Pool fields `budgetCounts` (`routing` or `jobs`: running jobs × time, about what GitHub bills) and
+  `budgetCarryOver` (unused budget carries over within the UTC month).
 - Metrics `runner_router_scope`, `_managed_repositories`, `_repositories_lagging`,
   `_variable_writes_total`, `_rate_limit_remaining`, `_rate_limited_total`,
   `_effective_poll_seconds`, `_switch_hold_seconds`; Helm alert `RunnerRouterRepositoriesLagging`.
