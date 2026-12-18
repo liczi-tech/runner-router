@@ -111,8 +111,9 @@ failed, GitHub doesn't queue hosted jobs: it fails them at once, with no runner 
 needs to be increased"). The pool's load reads empty, so on load alone the router would keep
 sending runs there.
 
-While runs go to the GitHub-hosted pool, the router also reads the managed repositories' failed
-runs of the last 15 minutes (ETag-cached). A job of the pool that failed within a minute of its
+While runs go to the GitHub-hosted pool, and for 15 minutes after, the router also reads the
+managed repositories' failed runs of the last 15 minutes (ETag-cached): a run fails only once
+its other jobs settle, sometimes minutes after its refused job. A job of the pool that failed within a minute of its
 creation, on no runner and with no step, takes the pool out **until 00:00 UTC on the 1st of
 next month** (when included minutes reset), or until the router restarts: restart it after
 raising the budget. A refusal from before the month turned doesn't count.

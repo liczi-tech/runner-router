@@ -189,3 +189,25 @@ func TestRefusedRunHandledOnce(t *testing.T) {
 		t.Fatalf("a re-run that fails gives up after RerunTries (3), got %d tries", n)
 	}
 }
+
+// A run whose refusal shows up minutes after the router left the pool (it failed once its
+// skipped jobs were settled) is still re-run.
+func TestRefusedRunFailingLateIsStillReRun(t *testing.T) {
+	now := time.Now()
+	f := refusedOrg(now)
+	late := f.full["core"][1] // the pull-request run
+	f.full["core"] = []*Run{f.full["core"][0], f.full["core"][2]}
+	clock := now
+	r, done := rerouteRouter(t, f, nil)
+	defer done()
+	r.now = func() time.Time { return clock }
+	r.Tick(context.Background()) // the push run's refusal takes the pool out
+	clock = clock.Add(2 * time.Minute)
+	f.mu.Lock()
+	f.full["core"] = append(f.full["core"], late)
+	f.mu.Unlock()
+	r.Tick(context.Background())
+	if got := strings.Join(f.postLog(), ","); got != "rerun 201" {
+		t.Fatalf("want the late refused run re-run, got %q", got)
+	}
+}

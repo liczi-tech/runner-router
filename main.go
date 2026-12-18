@@ -435,8 +435,9 @@ func (r *Router) Tick(ctx context.Context) {
 
 	loads, runs := r.loads(ctx)
 	r.mu.Lock()
-	// GitHub refuses a hosted job seconds after its run is created: look while runs went there.
-	check := r.hosted >= 0 && (r.decider.Current() == r.hosted || now.Sub(r.hostedAt) < 3*r.effPoll || r.lagging() > 0)
+	// Look for refused hosted jobs while runs go there and for refusedWindow after: a run can
+	// fail minutes after its refused job (its other jobs settle first).
+	check := r.hosted >= 0 && (r.decider.Current() == r.hosted || now.Sub(r.hostedAt) < refusedWindow || r.lagging() > 0)
 	repos := r.lastRepos
 	r.mu.Unlock()
 	if check && !r.gh.Low() {
@@ -447,7 +448,7 @@ func (r *Router) Tick(ctx context.Context) {
 	before := r.decider.Current()
 	pool, reason := r.decider.Tick(now, loads)
 	r.lastLoads = loads
-	if pool == r.hosted {
+	if before == r.hosted || pool == r.hosted {
 		r.hostedAt = now
 	}
 	r.effPoll = effectivePoll(r.cfg.Poll, r.passRepos, r.passRuns, r.cfg.ReadsPerMinute)
