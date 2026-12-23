@@ -292,7 +292,12 @@ type Router struct {
 	// refusedRuns: runs with a refused job already handled, by when; kept for refusedWindow.
 	refusedRuns map[int64]time.Time
 	hostedAt    time.Time // the last tick that left new runs on the GitHub-hosted pool
-	effPoll     time.Duration
+	// The refusal's copies on GitHub (refused.go), by place: a repository, or "" for the organization.
+	refusals       map[string]string // place -> value, as last read or written
+	refusedIn      string            // where the current refusal is, or is to be, stored
+	refusalsAt     time.Time         // organization scope: the last read
+	refusalCleared time.Time         // when the variable was found deleted
+	effPoll        time.Duration
 }
 
 func NewRouter(cfg Config, gh *GitHub, h *http.Client, log *slog.Logger) *Router {
@@ -407,6 +412,10 @@ func (r *Router) adopt(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	refusals, err := r.orgRefusal(ctx)
+	if err != nil {
+		return err
+	}
 	start := r.poolOf(v)
 	if start < 0 {
 		start = r.cfg.FailSafe
@@ -414,8 +423,10 @@ func (r *Router) adopt(ctx context.Context) error {
 	}
 	r.mu.Lock()
 	r.known, r.knownAt, r.started = v, time.Now(), true
+	r.refusalsAt = r.now()
 	r.decider = NewDecider(r.cfg.Decide, start)
 	r.mu.Unlock()
+	r.readRefusals(r.now(), refusals)
 	r.log.Info("adopted variable", "variable", r.cfg.Variable, "value", v, "pool", r.cfg.Pools[start].Name)
 	return nil
 }
@@ -457,9 +468,14 @@ func (r *Router) Tick(ctx context.Context) {
 	if pool != before {
 		r.log.Info("switching pool", "from", r.cfg.Pools[before].Name, "to", r.cfg.Pools[pool].Name, "reason", reason, "dry_run", r.cfg.DryRun)
 	}
+	synced := true
 	if r.cfg.Scope == scopeRepository {
 		r.syncRepos(ctx, now, pool, before)
-	} else if !r.syncOrg(ctx, now, pool, known, knownAt) {
+	} else {
+		synced = r.syncOrg(ctx, now, pool, known, knownAt)
+	}
+	r.syncRefusal(ctx, now)
+	if !synced {
 		return
 	}
 	r.finishTick(ctx, now, runs, loads, pool)
@@ -611,7 +627,7 @@ func (r *Router) metrics(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprintf(w, "runner_router_pool_free_slots{pool=%q} %d\n", p.Name, r.lastLoads[i].Free())
 		}
 	}
-	gauge("runner_router_pool_refused", "1 while GitHub refuses the pool's jobs (no minutes left, a billing problem): skipped until the next UTC month.")
+	gauge("runner_router_pool_refused", "1 while GitHub refuses the pool's jobs (no minutes left, a billing problem): skipped until the next UTC month or until its variable is deleted.")
 	for i, p := range r.cfg.Pools {
 		fmt.Fprintf(w, "runner_router_pool_refused{pool=%q} %d\n", p.Name, b(r.decider.Refused(i)))
 	}

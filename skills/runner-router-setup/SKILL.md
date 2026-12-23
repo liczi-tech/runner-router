@@ -162,7 +162,7 @@ reset to the fail-safe pool. Show the user that evidence.
 | --- | --- |
 | `403` on token or variable calls | a permission missing or not accepted on the installation (step 4) |
 | A repository isn't managed | the App isn't installed on it, it has no `RUNS_ON`, or it is archived |
-| Hosted jobs fail at once: "recent account payments have failed or your spending limit…" | no minutes left: the router skips the pool until the 1st; raise the Actions budget and restart it to use GitHub-hosted again |
+| Hosted jobs fail at once: "recent account payments have failed or your spending limit…" | no minutes left: the router skips the pool until the 1st; raise the Actions budget, then delete the `RUNS_ON_REFUSED_UNTIL` variable (the refusal's log line has the command) to use GitHub-hosted again |
 | `runner_router_repositories_lagging` above 0 | writes fail or the write budget (`VARIABLE_WRITES_PER_HOUR`) is spent; see `router step failed` logs |
 | `GitHub rate limit: pausing every GitHub call` | obeyed automatically; raise `POLL_INTERVAL` if it repeats |
 | Runs queue on a pool that looks free | the runners lack the pool's labels, or the runner group doesn't allow the repository |

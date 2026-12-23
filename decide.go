@@ -96,14 +96,11 @@ func (d *Decider) BudgetLimit(i int, now time.Time) time.Duration {
 	return p.DailyBudget
 }
 
-// Refuse skips pool i until the time given: GitHub refuses its jobs. false when it already was.
-func (d *Decider) Refuse(i int, until time.Time) bool {
-	if d.pools[i].refusedUntil.Equal(until) {
-		return false
-	}
-	d.pools[i].refusedUntil = until
-	return true
-}
+// Refuse skips pool i until the time given, because GitHub refuses its jobs; zero clears that.
+func (d *Decider) Refuse(i int, until time.Time) { d.pools[i].refusedUntil = until }
+
+// RefusedUntil is when pool i's refusal ends, zero when it never was refused.
+func (d *Decider) RefusedUntil(i int) time.Time { return d.pools[i].refusedUntil }
 
 // Refused reports whether pool i is skipped at the last tick because GitHub refuses its jobs.
 func (d *Decider) Refused(i int) bool { return d.lastTick.Before(d.pools[i].refusedUntil) }

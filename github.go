@@ -398,15 +398,59 @@ func (g *GitHub) VariableRepositories(ctx context.Context, name string) ([]strin
 	}
 }
 
+// StoreVariable creates a variable, or sets its value when it exists: in the repository, or with
+// repo "" in the organization, visible to no repository.
+func (g *GitHub) StoreVariable(ctx context.Context, repo, name, value string) error {
+	path, body := g.repoVarsPath(repo), map[string]any{"name": name, "value": value}
+	if repo == "" {
+		path = "/orgs/" + url.PathEscape(g.Org) + "/actions/variables"
+		body["visibility"], body["selected_repository_ids"] = "selected", []int64{}
+	}
+	resp, err := g.do(ctx, http.MethodPost, path, body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusConflict && repo == "":
+		return g.SetVariable(ctx, name, value)
+	case resp.StatusCode == http.StatusConflict:
+		return g.SetRepoVariable(ctx, repo, name, value)
+	case resp.StatusCode != http.StatusCreated:
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("POST %s %s: %s: %s", path, name, resp.Status, msg)
+	}
+	return nil
+}
+
+// DeleteVariable deletes a variable of the repository, or with repo "" of the organization. One
+// that is already gone is fine.
+func (g *GitHub) DeleteVariable(ctx context.Context, repo, name string) error {
+	path := g.varPath(name)
+	if repo != "" {
+		path = g.repoVarsPath(repo) + "/" + url.PathEscape(name)
+	}
+	resp, err := g.do(ctx, http.MethodDelete, path, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("DELETE %s: %s: %s", path, resp.Status, msg)
+	}
+	return nil
+}
+
 func (g *GitHub) repoVarsPath(repo string) string {
 	return "/repos/" + url.PathEscape(g.Org) + "/" + url.PathEscape(repo) + "/actions/variables"
 }
 
-// ManagedRepositories finds the repositories that have the repository variable name, with its
-// value: those the credentials see (an App: its installation's; a token: the organization's),
-// not archived. Each repository costs one ETag-cached GET of its variable list, which answers
-// 200 whether the variable exists or not.
-func (g *GitHub) ManagedRepositories(ctx context.Context, name string) (map[string]string, error) {
+// RepositoryVariables reads the variables (upper-case name -> value) of every repository the
+// credentials see (an App: its installation's; a token: the organization's), not archived. A
+// repository whose variables are out of reach is left out. Each repository costs one ETag-cached
+// GET of its variable list.
+func (g *GitHub) RepositoryVariables(ctx context.Context) (map[string]map[string]string, error) {
 	type repo struct {
 		Name     string `json:"name"`
 		Archived bool   `json:"archived"`
@@ -440,16 +484,16 @@ func (g *GitHub) ManagedRepositories(ctx context.Context, name string) (map[stri
 	var (
 		mu       sync.Mutex
 		firstErr error
-		values   = map[string]string{}
+		values   = map[string]map[string]string{}
 	)
 	parallel(visible, func(repo string) {
-		v, ok, err := g.repoVariable(ctx, repo, name)
+		v, err := g.repoVariables(ctx, repo)
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
 		case err != nil && firstErr == nil:
 			firstErr = err
-		case ok:
+		case v != nil:
 			values[repo] = v
 		}
 	})
@@ -459,9 +503,10 @@ func (g *GitHub) ManagedRepositories(ctx context.Context, name string) (map[stri
 	return values, nil
 }
 
-// repoVariable reads one repository's variable from its variable list; ok is false when it
-// has none, or when its variables are out of the credentials' reach.
-func (g *GitHub) repoVariable(ctx context.Context, repo, name string) (value string, ok bool, err error) {
+// repoVariables reads one repository's variables, upper-case name -> value; nil when they are out
+// of the credentials' reach.
+func (g *GitHub) repoVariables(ctx context.Context, repo string) (map[string]string, error) {
+	vars := map[string]string{}
 	for page := 1; ; page++ {
 		var out struct {
 			Variables []struct {
@@ -472,18 +517,16 @@ func (g *GitHub) repoVariable(ctx context.Context, repo, name string) (value str
 		err := g.get(ctx, g.repoVarsPath(repo)+"?per_page=30&page="+strconv.Itoa(page), &out)
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrForbidden) {
 			g.log().Warn("cannot read the repository's variables: not managed", "repo", repo, "err", err)
-			return "", false, nil
+			return nil, nil
 		}
 		if err != nil {
-			return "", false, err
+			return nil, err
 		}
 		for _, v := range out.Variables {
-			if strings.EqualFold(v.Name, name) {
-				return v.Value, true, nil
-			}
+			vars[strings.ToUpper(v.Name)] = v.Value
 		}
 		if len(out.Variables) < 30 {
-			return "", false, nil
+			return vars, nil
 		}
 	}
 }

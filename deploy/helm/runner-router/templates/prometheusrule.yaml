@@ -26,7 +26,7 @@ spec:
             severity: warning
           annotations:
             summary: GitHub refuses GitHub-hosted jobs; the router skips that pool until the next month
-            description: The account has no GitHub-hosted minutes left or a billing problem. Raise the Actions budget and restart the router, or let it come back on the 1st.
+            description: The account has no GitHub-hosted minutes left or a billing problem. Raise the Actions budget and delete the variable {{ .Values.github.variable }}_REFUSED_UNTIL (the router's log line has the command), or let it come back on the 1st.
         - alert: RunnerRouterPoolStalled
           expr: max by (pool) (runner_router_pool_stalled) == 1
           for: {{ .Values.prometheusRule.stalledFor }}

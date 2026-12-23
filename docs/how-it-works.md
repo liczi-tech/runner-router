@@ -115,10 +115,27 @@ While runs go to the GitHub-hosted pool, and for 15 minutes after, the router al
 managed repositories' failed runs of the last 15 minutes (ETag-cached): a run fails only once
 its other jobs settle, sometimes minutes after its refused job. A job of the pool that failed within a minute of its
 creation, on no runner and with no step, takes the pool out **until 00:00 UTC on the 1st of
-next month** (when included minutes reset), or until the router restarts: restart it after
-raising the budget. A refusal from before the month turned doesn't count.
+next month** (when included minutes reset). A refusal from before the month turned doesn't count.
 `runner_router_pool_refused` shows it. A refused pool that is also the fail-safe pool still
 takes runs when nothing else qualifies: there is nowhere else to send them.
+
+**A restart doesn't clear it.** The router stores the refusal's end on GitHub, in an Actions
+variable named after the one it steers, `<VARIABLE_NAME>_REFUSED_UNTIL` (`RUNS_ON_REFUSED_UNTIL`),
+and reads it before its first pick. Organization scope: an organization variable visible to no
+repository. Repository scope: a variable in the repository whose job was refused; one in any
+managed repository counts. The log line of the refusal says where it is.
+
+**After raising the budget, delete that variable:**
+
+```bash
+gh api -X DELETE orgs/YOUR_ORG/actions/variables/RUNS_ON_REFUSED_UNTIL         # organization scope
+gh api -X DELETE repos/YOUR_ORG/REPO/actions/variables/RUNS_ON_REFUSED_UNTIL   # repository scope
+```
+
+The router notices within `VARIABLE_REFRESH`, with no restart. Jobs refused before that don't
+take the pool out again; a new one does. Once the month has turned the router deletes the
+variable itself. In dry-run mode it reads the variable but never writes it, so a refusal it finds
+itself lasts until it restarts.
 
 With [re-routing](rerouting.md) on, each refused run (attempt 1, an event in `REROUTE_EVENTS`)
 is re-run once the variable (in repository scope, its repository's variable) holds the pool

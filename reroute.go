@@ -306,8 +306,8 @@ func (r *Router) waitsForVariable(ctx context.Context, run Run, target int) bool
 	if r.cfg.Scope != scopeRepository {
 		return false
 	}
-	v, ok, err := r.gh.repoVariable(ctx, run.Repo, r.cfg.Variable)
-	return err != nil || !ok || v != r.cfg.Pools[target].Value
+	vars, err := r.gh.repoVariables(ctx, run.Repo)
+	return err != nil || vars[strings.ToUpper(r.cfg.Variable)] != r.cfg.Pools[target].Value
 }
 
 // rerun tries one re-run of a cancelled run. After RerunTries failures it gives up loudly: the

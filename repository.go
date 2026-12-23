@@ -71,13 +71,41 @@ func (r *Router) takeWrite(now time.Time, hourly bool) bool {
 	return true
 }
 
+// managedRepositories reads the managed repositories, those that have the variable, with its value,
+// and the refusals stored in them. A repository the refusal is stored in and that can't be read
+// keeps its last known value: that is no deletion.
+func (r *Router) managedRepositories(ctx context.Context) (values, refusals map[string]string, err error) {
+	all, err := r.gh.RepositoryVariables(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("managed repositories: %w", err)
+	}
+	r.mu.Lock()
+	in, stored := r.refusedIn, r.refusals[r.refusedIn]
+	r.mu.Unlock()
+	values, refusals = map[string]string{}, map[string]string{}
+	name := strings.ToUpper(r.cfg.Variable)
+	for repo, vars := range all {
+		v, managed := vars[name]
+		if managed {
+			values[repo] = v
+		}
+		if until, ok := vars[name+refusedSuffix]; ok && (managed || repo == in) {
+			refusals[repo] = until
+		}
+	}
+	if all[in] == nil && stored != "" {
+		refusals[in] = stored
+	}
+	return values, refusals, nil
+}
+
 // adoptRepos reads every managed repository's value at start and starts on the pool most of
 // them hold: a restart keeps charging that pool's budget. On a tie, or when none holds a pool's
 // value, it starts on the fail-safe pool.
 func (r *Router) adoptRepos(ctx context.Context) error {
-	values, err := r.gh.ManagedRepositories(ctx, r.cfg.Variable)
+	values, refusals, err := r.managedRepositories(ctx)
 	if err != nil {
-		return fmt.Errorf("managed repositories: %w", err)
+		return err
 	}
 	count := make([]int, len(r.cfg.Pools))
 	for _, v := range values {
@@ -98,6 +126,7 @@ func (r *Router) adoptRepos(ctx context.Context) error {
 	r.repoValues, r.knownAt, r.started = values, r.now(), true
 	r.decider = NewDecider(r.cfg.Decide, start)
 	r.mu.Unlock()
+	r.readRefusals(r.now(), refusals)
 	r.log.Info("adopted repository variables", "variable", r.cfg.Variable, "repos", strings.Join(slices.Sorted(maps.Keys(values)), ","),
 		"pool", r.cfg.Pools[start].Name)
 	return nil
@@ -113,9 +142,10 @@ func (r *Router) syncRepos(ctx context.Context, now time.Time, pool, before int)
 	}
 	r.mu.Unlock()
 	if now.Sub(knownAt) >= r.cfg.VariableRefresh {
-		if values, err := r.gh.ManagedRepositories(ctx, r.cfg.Variable); err != nil {
-			r.fail("variable", fmt.Errorf("managed repositories: %w", err))
+		if values, refusals, err := r.managedRepositories(ctx); err != nil {
+			r.fail("variable", err)
 		} else {
+			r.readRefusals(now, refusals)
 			r.mu.Lock()
 			old := r.repoValues
 			r.repoValues, r.knownAt = values, now
