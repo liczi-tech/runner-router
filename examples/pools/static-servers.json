@@ -1,0 +1,15 @@
+[
+  {
+    "name": "servers",
+    "value": "[\"self-hosted\",\"linux\"]",
+    "capacity": 2,
+    "countOnline": true
+  },
+  {
+    "name": "github",
+    "value": "\"ubuntu-latest\"",
+    "capacity": 20,
+    "githubHosted": true,
+    "dailyBudget": "4h"
+  }
+]

@@ -48,6 +48,7 @@ A JSON array, **most preferred first**.
 | `name` | yes | unique; used in logs and the metrics' `pool` label |
 | `value` | yes | the variable's exact value for this pool, JSON as `fromJSON` reads it: `"\"onprem-ci\""` or `"[\"self-hosted\",\"linux\"]"`; unique |
 | `capacity` | yes | jobs the pool runs at once, above 0; with `source: listener`, `0` takes the listener's `maxRunners` |
+| `countOnline` | | `true`: the capacity in use is the smaller of `capacity` and the runners online with all of the pool's labels. For static runners registered on the organization, not for ephemeral ones (ARC); needs one more permission, see [how-it-works.md](how-it-works.md#counting-online-runners) |
 | `source` | | `github` (default): the managed repositories' queued and running jobs; `listener`: an ARC listener's metrics |
 | `listenerMetricsUrl` | with `listener` | the listener's `/metrics` URL |
 | `githubHosted` | | `true` for GitHub's machines: counts every job that targets no other pool and doesn't ask for `self-hosted`; at most one pool |
@@ -58,7 +59,7 @@ A JSON array, **most preferred first**.
 
 The router refuses: unknown fields, duplicate names or values (including `"x"` and `["x"]`,
 which target the same runners), a value that isn't a JSON string or an array of strings, two
-GitHub-hosted pools, a listener pool without its URL, a fail-safe pool that ends or has a
+GitHub-hosted pools, a listener pool without its URL, `countOnline` on a GitHub-hosted or listener pool, a fail-safe pool that ends or has a
 budget, and `budgetCounts` or `budgetCarryOver` without `dailyBudget`.
 
 ### Writing `value`
@@ -82,6 +83,7 @@ In YAML (Helm values), single quotes avoid the escaping: `value: '"onprem-ci"'`.
 | --- | --- |
 | `self-hosted-first.json` | your runners, then GitHub-hosted for up to 4 h a day |
 | `borrowed-host-first.json` | a temporary server until its end date, then your runners, then GitHub-hosted |
+| `static-servers.json` | two static servers in one pool, counted while online, then GitHub-hosted for the overflow |
 | `github-first.json` | GitHub-hosted (included minutes) first, then your runners as the fail-safe pool |
 | `arc-listener.json` | an ARC scale set measured on its listener, then GitHub-hosted |
 

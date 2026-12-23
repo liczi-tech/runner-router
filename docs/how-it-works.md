@@ -45,6 +45,27 @@ free(pool)  = capacity - load
   variable's list that uses a pool's label directly loads that pool invisibly. Set the pool's
   `capacity` to what the managed repositories may use, or use `source: listener` for it.
 
+### Counting online runners
+
+`capacity` is a fixed number: with one of two runners offline the router would still count two
+slots, and runs would wait for the missing one. With **`"countOnline": true`** the capacity in use
+is the smaller of `capacity` and the number of the organization's runners that are online and carry
+all of the pool's labels (ignoring case). It is off by default.
+
+- **Static runners only.** Ephemeral runners (Actions Runner Controller, just-in-time) register only
+  when there is work, so an idle pool would read as zero and never get any.
+- **Runners registered on the organization.** Those registered on a single repository aren't in
+  that list, so they don't count.
+- **No runner online:** the pool has no free slots, and the pick skips it. The fail-safe pool still
+  takes runs when nothing else qualifies.
+- **A failed read** (or a missing permission) never takes a pool out: the router keeps the last
+  count, or uses `capacity` when there is none yet, and counts the error in
+  `runner_router_errors_total{op="load"}`.
+- **A runner with the labels of two pools** counts in both.
+
+It costs one read per poll and 100 runners, and needs the App's organization permission
+*Self-hosted runners: Read-only* ([github-app.md](github-app.md#create-the-github-app)).
+
 ## The pick
 
 ```text

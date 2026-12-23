@@ -227,6 +227,14 @@ func tokenPermissions(c Config) map[string]string {
 	return perms
 }
 
+// optionalPermissions are asked for on top, and done without when the installation lacks them.
+func optionalPermissions(c Config) map[string]string {
+	if countsOnline(c.Pools) {
+		return map[string]string{"organization_self_hosted_runners": "read"}
+	}
+	return nil
+}
+
 func tokenSource(c Config, h *http.Client) (TokenSource, error) {
 	if t := os.Getenv("GITHUB_TOKEN"); t != "" {
 		return StaticToken(t), nil
@@ -258,7 +266,8 @@ func tokenSource(c Config, h *http.Client) (TokenSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &AppToken{API: c.API, AppID: appID, InstallationID: inst, Key: key, Permissions: tokenPermissions(c), HTTP: h, Now: time.Now}, nil
+	return &AppToken{API: c.API, AppID: appID, InstallationID: inst, Key: key, Permissions: tokenPermissions(c), Optional: optionalPermissions(c),
+		HTTP: h, Now: time.Now}, nil
 }
 
 // Router glues the decider to GitHub and the listeners.
@@ -298,12 +307,13 @@ type Router struct {
 	refusalsAt     time.Time         // organization scope: the last read
 	refusalCleared time.Time         // when the variable was found deleted
 	effPoll        time.Duration
+	online         map[int]int // online runners of the pools with countOnline, as last read
 }
 
 func NewRouter(cfg Config, gh *GitHub, h *http.Client, log *slog.Logger) *Router {
 	r := &Router{cfg: cfg, gh: gh, http: h, hosted: githubHostedIndex(cfg.Pools), log: log,
 		switches: map[string]int{}, errorsByOp: map[string]int{}, rr: newRerouteState(),
-		now: time.Now, effPoll: cfg.Poll, refusedRuns: map[int64]time.Time{}}
+		now: time.Now, effPoll: cfg.Poll, refusedRuns: map[int64]time.Time{}, online: map[int]int{}}
 	for _, p := range cfg.Pools {
 		r.labels = append(r.labels, p.Labels)
 	}
@@ -324,6 +334,7 @@ func (r *Router) fail(op string, err error) {
 // the managed repositories' active runs serves every pool measured on GitHub, and re-routing;
 // the runs are nil when that pass failed.
 func (r *Router) loads(ctx context.Context) ([]*Load, []Run) {
+	r.countOnline(ctx)
 	out := make([]*Load, len(r.cfg.Pools))
 	var runs []Run
 	if needsGitHubLoad(r.cfg.Pools) || r.cfg.Reroute.Enabled {
@@ -342,8 +353,11 @@ func (r *Router) loads(ctx context.Context) ([]*Load, []Run) {
 			counts := CountPools(allJobs(runs), r.labels, r.hosted)
 			for i, p := range r.cfg.Pools {
 				if p.Source == sourceGitHub {
-					c := counts[i]
-					out[i] = &Load{Assigned: c.Queued + c.Running, Queued: c.Queued, Running: c.Running, Capacity: p.Capacity}
+					c, capacity := counts[i], p.Capacity
+					if online, ok := r.online[i]; ok {
+						capacity = min(capacity, online)
+					}
+					out[i] = &Load{Assigned: c.Queued + c.Running, Queued: c.Queued, Running: c.Running, Capacity: capacity}
 				}
 			}
 		}
@@ -365,6 +379,31 @@ func (r *Router) loads(ctx context.Context) ([]*Load, []Run) {
 		out[i] = &Load{Assigned: s.AssignedJobs, Queued: s.AssignedJobs - running, Running: running, Capacity: capacity}
 	}
 	return out, runs
+}
+
+// countOnline counts the online runners of the pools that ask for it. A failed read keeps the
+// last count, or without one the configured capacity: it never takes a pool out.
+func (r *Router) countOnline(ctx context.Context) {
+	if !countsOnline(r.cfg.Pools) || r.gh.Low() {
+		return
+	}
+	runners, err := r.gh.OnlineRunners(ctx)
+	if err != nil {
+		r.fail("load", fmt.Errorf("online runners: %w", err))
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, p := range r.cfg.Pools {
+		if p.CountOnline {
+			r.online[i] = 0
+			for _, labels := range runners {
+				if hasAll(labels, p.Labels) {
+					r.online[i]++
+				}
+			}
+		}
+	}
 }
 
 func (r *Router) activeRuns(ctx context.Context) ([]Run, error) {
@@ -619,6 +658,12 @@ func (r *Router) metrics(w http.ResponseWriter, _ *http.Request) {
 			if i < len(r.lastLoads) && r.lastLoads[i] != nil {
 				fmt.Fprintf(w, "%s{pool=%q} %d\n", m.name, p.Name, m.val(r.lastLoads[i]))
 			}
+		}
+	}
+	gauge("runner_router_pool_online_runners", "Online runners with the pool's labels, for pools with countOnline. Absent until read once.")
+	for i, p := range r.cfg.Pools {
+		if n, ok := r.online[i]; ok {
+			fmt.Fprintf(w, "runner_router_pool_online_runners{pool=%q} %d\n", p.Name, n)
 		}
 	}
 	gauge("runner_router_pool_free_slots", "Capacity minus queued and running jobs (negative while jobs queue). Absent while the pool's load cannot be read.")

@@ -24,7 +24,8 @@ Per pool (label `pool`):
 | `runner_router_pool_assigned_jobs` | gauge | queued + running jobs (absent while the load can't be read) |
 | `runner_router_pool_queued_jobs` | gauge | jobs waiting for a runner of the pool |
 | `runner_router_pool_running_jobs` | gauge | jobs running on the pool |
-| `runner_router_pool_capacity` | gauge | jobs the pool runs at once |
+| `runner_router_pool_capacity` | gauge | jobs the pool runs at once (with `countOnline`: at most the runners online) |
+| `runner_router_pool_online_runners` | gauge | runners online with the pool's labels, pools with `countOnline` only |
 | `runner_router_pool_free_slots` | gauge | capacity − queued − running (negative while jobs queue) |
 | `runner_router_pool_budget_used_seconds` | gauge | budget spent today (this month with `budgetCarryOver`), pools with a budget |
 | `runner_router_pool_budget_seconds` | gauge | the daily budget (with `budgetCarryOver`: what the month allows up to today) |
@@ -72,6 +73,9 @@ groups:
         expr: max by (pool) (runner_router_pool_refused) == 1
       - alert: RunnerRouterPoolStalled           # a pool's runners take no jobs
         expr: max by (pool) (runner_router_pool_stalled) == 1
+        for: 15m
+      - alert: RunnerRouterRunnersOffline        # one per pool with countOnline, 2 = its capacity
+        expr: runner_router_pool_online_runners{pool="servers"} < 2
         for: 15m
       - alert: RunnerRouterBlind                 # GitHub API errors, rate limit
         expr: time() - runner_router_last_success_timestamp_seconds > 600
