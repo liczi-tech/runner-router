@@ -23,6 +23,7 @@ at once.
 
 ```text
 load(pool)  = queued jobs + running jobs that ask for all of pool's labels
+              + jobs just re-routed there that GitHub doesn't list yet
 free(pool)  = capacity - load
 ```
 
@@ -53,8 +54,10 @@ free runner, which no per-run variable can match. So:
 
 - **One pool with a shared label** for static runners that can do the same jobs. Give every runner
   the label, and set `capacity` to the number of runners.
-- **Separate pools** when the runners really differ: another operating system or architecture, much
-  slower hardware, a host that goes away (`until`), a cost limit (`dailyBudget`).
+- **Separate pools** when the runners differ in ways a job doesn't mind: much slower hardware, a
+  host that goes away (`until`), a cost limit (`dailyBudget`).
+- **Another operating system or architecture** is no pool of the same list: a job could land where
+  it can't run. Give it its own variable and router ([workflows.md](workflows.md)).
 - **The trade-off:** within one pool there is no order of preference. GitHub may give a job to the
   slower runner while a faster one is free. If that hurts more than waiting, use two pools.
 
@@ -75,6 +78,9 @@ Two static servers in one pool, then GitHub-hosted for the overflow
 ]
 ```
 
+Set `MIN_FREE=1` with a pool this small. With the default of 2, one busy or offline server is enough
+to send new runs to GitHub-hosted while the other one is idle.
+
 ### Counting online runners
 
 `capacity` is a fixed number: with one of two runners offline the router would still count two
@@ -86,6 +92,8 @@ all of the pool's labels (ignoring case). It is off by default.
   when there is work, so an idle pool would read as zero and never get any.
 - **Runners registered on the organization.** Those registered on a single repository aren't in
   that list, so they don't count.
+- **`MIN_FREE` still applies:** two servers with one offline have a capacity of 1, which the default
+  `MIN_FREE` of 2 never picks. Use `MIN_FREE=1` for small pools.
 - **No runner online:** the pool has no free slots, and the pick skips it. The fail-safe pool still
   takes runs when nothing else qualifies.
 - **A failed read** (or a missing permission) never takes a pool out: the router keeps the last
@@ -111,6 +119,7 @@ eligible(pool) =
     now < pool.until                             # if set
     and budget_used_today(pool) < pool.dailyBudget   # if set
     and not stalled(pool)
+    and not refused(pool)                        # by GitHub: no minutes left, a billing problem
 ```
 
 - **No time hysteresis.** A pool gets runs back on the first poll it has `MIN_FREE` (2) free
@@ -183,8 +192,9 @@ gh api -X DELETE orgs/YOUR_ORG/actions/variables/RUNS_ON_REFUSED_UNTIL         #
 gh api -X DELETE repos/YOUR_ORG/REPO/actions/variables/RUNS_ON_REFUSED_UNTIL   # repository scope
 ```
 
-The router notices within `VARIABLE_REFRESH`, with no restart. Jobs refused before that don't
-take the pool out again; a new one does. Once the month has turned the router deletes the
+The router notices within `VARIABLE_REFRESH`. Jobs refused before that don't take the pool out
+again; a new one does. Don't restart the router to speed it up: one restarted within 15 minutes of
+the last refused job learns the refusal from that job again. Once the month has turned the router deletes the
 variable itself. In dry-run mode it reads the variable but never writes it, so a refusal it finds
 itself lasts until it restarts.
 
@@ -242,6 +252,11 @@ repository (queued and in-progress runs), and one per active run for its jobs. M
 `304 Not Modified` and don't count against the rate limit. A GitHub App installation gets at
 least 5,000 requests per hour. Repository scope adds, every `VARIABLE_REFRESH`, one list of the
 installation's repositories and one variable list per repository (ETag-cached).
+
+On top, when they apply: one read of the runner list per poll and 100 runners (`countOnline`); one
+read of failed runs per managed repository and poll, plus one per such run, while runs go to the
+GitHub-hosted pool and for 15 minutes after; and one read of the stored refusal per
+`VARIABLE_REFRESH` (organization scope).
 
 ### Rate limits
 

@@ -361,7 +361,7 @@ func (g *GitHub) PruneCache() {
 }
 
 func (g *GitHub) varPath(name string) string {
-	return "/orgs/" + url.PathEscape(g.Org) + "/actions/variables/" + url.PathEscape(name)
+	return g.varsPath("") + "/" + url.PathEscape(name)
 }
 
 // Variable reads an organization variable's value.
@@ -415,9 +415,8 @@ func (g *GitHub) VariableRepositories(ctx context.Context, name string) ([]strin
 // StoreVariable creates a variable, or sets its value when it exists: in the repository, or with
 // repo "" in the organization, visible to no repository.
 func (g *GitHub) StoreVariable(ctx context.Context, repo, name, value string) error {
-	path, body := g.repoVarsPath(repo), map[string]any{"name": name, "value": value}
+	path, body := g.varsPath(repo), map[string]any{"name": name, "value": value}
 	if repo == "" {
-		path = "/orgs/" + url.PathEscape(g.Org) + "/actions/variables"
 		body["visibility"], body["selected_repository_ids"] = "selected", []int64{}
 	}
 	resp, err := g.do(ctx, http.MethodPost, path, body)
@@ -440,10 +439,7 @@ func (g *GitHub) StoreVariable(ctx context.Context, repo, name, value string) er
 // DeleteVariable deletes a variable of the repository, or with repo "" of the organization. One
 // that is already gone is fine.
 func (g *GitHub) DeleteVariable(ctx context.Context, repo, name string) error {
-	path := g.varPath(name)
-	if repo != "" {
-		path = g.repoVarsPath(repo) + "/" + url.PathEscape(name)
-	}
+	path := g.varsPath(repo) + "/" + url.PathEscape(name)
 	resp, err := g.do(ctx, http.MethodDelete, path, nil)
 	if err != nil {
 		return err
@@ -456,7 +452,11 @@ func (g *GitHub) DeleteVariable(ctx context.Context, repo, name string) error {
 	return nil
 }
 
-func (g *GitHub) repoVarsPath(repo string) string {
+// varsPath is the variables of a repository, or with repo "" of the organization.
+func (g *GitHub) varsPath(repo string) string {
+	if repo == "" {
+		return "/orgs/" + url.PathEscape(g.Org) + "/actions/variables"
+	}
 	return "/repos/" + url.PathEscape(g.Org) + "/" + url.PathEscape(repo) + "/actions/variables"
 }
 
@@ -528,7 +528,7 @@ func (g *GitHub) repoVariables(ctx context.Context, repo string) (map[string]str
 				Value string `json:"value"`
 			} `json:"variables"`
 		}
-		err := g.get(ctx, g.repoVarsPath(repo)+"?per_page=30&page="+strconv.Itoa(page), &out)
+		err := g.get(ctx, g.varsPath(repo)+"?per_page=30&page="+strconv.Itoa(page), &out)
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrForbidden) {
 			g.log().Warn("cannot read the repository's variables: not managed", "repo", repo, "err", err)
 			return nil, nil
@@ -547,7 +547,7 @@ func (g *GitHub) repoVariables(ctx context.Context, repo string) (map[string]str
 
 // SetRepoVariable changes a repository variable's value.
 func (g *GitHub) SetRepoVariable(ctx context.Context, repo, name, value string) error {
-	resp, err := g.do(ctx, http.MethodPatch, g.repoVarsPath(repo)+"/"+url.PathEscape(name), map[string]string{"name": name, "value": value})
+	resp, err := g.do(ctx, http.MethodPatch, g.varsPath(repo)+"/"+url.PathEscape(name), map[string]string{"name": name, "value": value})
 	if err != nil {
 		return err
 	}

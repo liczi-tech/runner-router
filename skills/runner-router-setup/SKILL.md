@@ -42,8 +42,8 @@ labels. `capacity` = how many jobs those runners run at once (usually the runner
 
 **Ask whether the runners are interchangeable before you propose separate pools.** Those that are
 belong in one pool with a shared label: a run keeps its pool, so with two pools its later jobs wait
-for one runner while the other is idle. Separate pools are for runners that really differ (OS or
-architecture, much slower hardware, an end date, a cost limit). See *One pool or several* in
+for one runner while the other is idle. Separate pools are for much slower hardware, an end date or
+a cost limit; another OS or architecture needs its own variable and router. See *One pool or several* in
 `docs/how-it-works.md`.
 
 ## 2. Choose the scope
@@ -77,7 +77,8 @@ It opens a local page; the user clicks **Create on GitHub**, then installs the A
 repository scope on exactly the repositories to steer, organization scope on the organization.
 Defaults: **Actions: read and write** (write re-runs runs GitHub refused and re-routes stuck
 ones, used only while `REROUTE=true`) and Variables: read and write (`actions_variables` for
-repository scope, `organization_actions_variables` for organization scope). No webhook.
+repository scope, `organization_actions_variables` for organization scope). No webhook. For pools with `countOnline`
+the user adds the organization permission *Self-hosted runners: Read-only* by hand.
 
 It writes `~/.runner-router/github-app.pem` and `github-app.json` (0600, outside any git
 checkout) and prints

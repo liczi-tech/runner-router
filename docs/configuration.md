@@ -48,7 +48,7 @@ A JSON array, **most preferred first**.
 | `name` | yes | unique; used in logs and the metrics' `pool` label |
 | `value` | yes | the variable's exact value for this pool, JSON as `fromJSON` reads it: `"\"onprem-ci\""` or `"[\"self-hosted\",\"linux\"]"`; unique |
 | `capacity` | yes | jobs the pool runs at once, above 0; with `source: listener`, `0` takes the listener's `maxRunners` |
-| `countOnline` | | `true`: the capacity in use is the smaller of `capacity` and the runners online with all of the pool's labels. For static runners registered on the organization, not for ephemeral ones (ARC); needs one more permission, see [how-it-works.md](how-it-works.md#counting-online-runners) |
+| `countOnline` | | `true`: the capacity in use is the smaller of `capacity` and the runners online with all of the pool's labels. For static runners registered on the organization, not for ephemeral ones (ARC); small pools need `MIN_FREE=1`; needs one more permission, see [how-it-works.md](how-it-works.md#counting-online-runners) |
 | `source` | | `github` (default): the managed repositories' queued and running jobs; `listener`: an ARC listener's metrics |
 | `listenerMetricsUrl` | with `listener` | the listener's `/metrics` URL |
 | `githubHosted` | | `true` for GitHub's machines: counts every job that targets no other pool and doesn't ask for `self-hosted`; at most one pool |

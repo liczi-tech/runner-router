@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -114,4 +117,24 @@ func TestRefusedReRunHoldsItsSlots(t *testing.T) {
 	clock.Set(at(10))
 	r.Tick(context.Background())
 	reserved(t, r, "the 5 refused jobs, not the skipped one", "5", "1")
+}
+
+// A listener knows its jobs at once: GitHub's lagging list must not add them a second time.
+func TestListenerPoolNeedsNoReservation(t *testing.T) {
+	assigned := 0
+	lsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, "gha_assigned_jobs %d\ngha_running_jobs %d\ngha_max_runners 6\n", assigned, assigned)
+	}))
+	defer lsrv.Close()
+	r, f, tick := reserveRouter(t, func(c *Config) {
+		c.Pools[0].Source, c.Pools[0].ListenerMetricsURL = sourceListener, lsrv.URL
+	})
+	tick(0)
+	if len(f.postLog()) != 2 {
+		t.Fatalf("want the run moved, posts %v", f.postLog())
+	}
+	assigned = 5
+	f.show(0)
+	tick(10)
+	reserved(t, r, "the listener shows all 5", "0", "1")
 }

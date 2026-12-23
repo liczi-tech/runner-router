@@ -93,6 +93,22 @@ func TestJobWaitMemory(t *testing.T) {
 	}
 }
 
+// A run waiting for an environment's approval is in neither list, for hours maybe. Back again, its
+// earlier jobs are old news.
+func TestJobWaitAfterAnApproval(t *testing.T) {
+	r, f, tick := waitRouter(t)
+	build := ranJob(1, "completed", 5, 17, "onprem-ci")
+	tick(0)
+	tick(30, build)
+	f.full["core"][0].Status = "waiting"
+	for sec := 60; sec <= 3600; sec += 60 {
+		tick(sec, build)
+	}
+	f.full["core"][0].Status = "in_progress"
+	tick(3660, build, ranJob(2, "in_progress", 3640, 3650, "onprem-ci"))
+	wantMetrics(t, metricsBody(r), `runner_router_job_wait_seconds_count{pool="onprem-ci"} 2`)
+}
+
 // An outage of GitHub's API longer than the memory is no end of the run.
 func TestJobWaitSurvivesAnOutage(t *testing.T) {
 	r, _, tick := waitRouter(t)
