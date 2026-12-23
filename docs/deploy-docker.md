@@ -37,7 +37,7 @@ sed -i 's/^DRY_RUN=true/DRY_RUN=false/' .env && docker compose up -d
 | `ports: 127.0.0.1:8080:8080` | metrics and health on loopback only |
 | health check | the binary's own `-healthcheck` (the image has no shell) |
 
-Pin the image by digest in production: `RUNNER_ROUTER_IMAGE=docker.io/liczitech/runner-router:0.2.0@sha256:...`
+Pin the image by digest in production: `RUNNER_ROUTER_IMAGE=docker.io/liczitech/runner-router:0.3.0@sha256:...`
 in `.env`.
 
 ## Without Compose
@@ -49,7 +49,7 @@ docker run -d --name runner-router --restart unless-stopped --stop-timeout 30 \
   -e POOLS_FILE=/etc/runner-router/pools.json -v "$PWD/pools.json:/etc/runner-router/pools.json:ro" \
   -e GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/key -v "$PWD/github-app.pem:/run/secrets/key:ro" \
   -p 127.0.0.1:8080:8080 \
-  docker.io/liczitech/runner-router:0.2.0
+  docker.io/liczitech/runner-router:0.3.0
 ```
 
 ## Without a container

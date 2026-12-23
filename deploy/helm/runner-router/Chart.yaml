@@ -2,8 +2,8 @@ apiVersion: v2
 name: runner-router
 description: Routes GitHub Actions runs across an ordered list of runner pools by keeping one organization variable pointed at the first pool with free slots.
 type: application
-version: 0.2.0
-appVersion: "0.2.0"
+version: 0.3.0
+appVersion: "0.3.0"
 kubeVersion: ">=1.27.0-0"
 home: https://github.com/liczi-tech/runner-router
 sources:
