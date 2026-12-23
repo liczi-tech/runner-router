@@ -12,6 +12,8 @@ All notable changes are documented here. The format follows
   runners online. Off by default; needs the App's organization permission *Self-hosted runners:
   Read-only*. Metric `runner_router_pool_online_runners`, Helm alert `RunnerRouterRunnersOffline`
   (#10).
+- Histogram `runner_router_job_wait_seconds{pool}`: how long jobs wait from their creation to their
+  start on a runner (#11).
 
 ### Changed
 

@@ -31,6 +31,27 @@ Per pool (label `pool`):
 | `runner_router_pool_budget_seconds` | gauge | the daily budget (with `budgetCarryOver`: what the month allows up to today) |
 | `runner_router_pool_refused` | gauge | 1 while GitHub refuses the pool's jobs: skipped until the next UTC month, or until `RUNS_ON_REFUSED_UNTIL` is deleted |
 
+How long jobs wait, a histogram (`_bucket`, `_sum`, `_count`; label `pool`, buckets 5 s to 30 min):
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `runner_router_job_wait_seconds` | histogram | from a job's creation to its start on a runner, by the pool its labels target |
+
+It costs no extra API calls: the router counts each job once, when it first sees it on a runner in
+the runs it reads anyway. So it is a **sample that misses the shortest runs**: a run that starts and
+finishes between two polls is never seen. Jobs that started before the router did, and jobs a
+partial re-run copied from the attempt before, are left out. Without any `source: github` pool and
+with re-routing off, the router reads no runs and the histogram stays empty.
+
+```promql
+# 95th percentile wait per pool, last day
+histogram_quantile(0.95, sum by (pool, le) (rate(runner_router_job_wait_seconds_bucket[1d])))
+
+# jobs queued on one pool while another has free slots
+runner_router_pool_queued_jobs > 0
+  and on() (max(runner_router_pool_free_slots and runner_router_pool_eligible == 1) > 0)
+```
+
 Router-wide:
 
 | Metric | Type | Meaning |

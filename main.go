@@ -307,13 +307,17 @@ type Router struct {
 	refusalsAt     time.Time         // organization scope: the last read
 	refusalCleared time.Time         // when the variable was found deleted
 	effPoll        time.Duration
-	online         map[int]int // online runners of the pools with countOnline, as last read
+	firstTick      time.Time
+	waits          []waitHistogram     // by pool
+	waited         map[int64]time.Time // jobs already counted in waits, by when last listed
+	online         map[int]int         // online runners of the pools with countOnline, as last read
 }
 
 func NewRouter(cfg Config, gh *GitHub, h *http.Client, log *slog.Logger) *Router {
 	r := &Router{cfg: cfg, gh: gh, http: h, hosted: githubHostedIndex(cfg.Pools), log: log,
 		switches: map[string]int{}, errorsByOp: map[string]int{}, rr: newRerouteState(),
-		now: time.Now, effPoll: cfg.Poll, refusedRuns: map[int64]time.Time{}, online: map[int]int{}}
+		now: time.Now, effPoll: cfg.Poll, refusedRuns: map[int64]time.Time{}, online: map[int]int{},
+		waits: make([]waitHistogram, len(cfg.Pools)), waited: map[int64]time.Time{}}
 	for _, p := range cfg.Pools {
 		r.labels = append(r.labels, p.Labels)
 	}
@@ -473,6 +477,9 @@ func (r *Router) adopt(ctx context.Context) error {
 func (r *Router) Tick(ctx context.Context) {
 	now := r.now()
 	r.mu.Lock()
+	if r.lastTick.IsZero() {
+		r.firstTick = now
+	}
 	r.lastTick = now
 	started := r.started
 	r.mu.Unlock()
@@ -484,6 +491,7 @@ func (r *Router) Tick(ctx context.Context) {
 	}
 
 	loads, runs := r.loads(ctx)
+	r.observeWaits(now, runs)
 	r.mu.Lock()
 	// Look for refused hosted jobs while runs go there and for refusedWindow after: a run can
 	// fail minutes after its refused job (its other jobs settle first).
@@ -672,6 +680,7 @@ func (r *Router) metrics(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprintf(w, "runner_router_pool_free_slots{pool=%q} %d\n", p.Name, r.lastLoads[i].Free())
 		}
 	}
+	r.writeWaits(w)
 	gauge("runner_router_pool_refused", "1 while GitHub refuses the pool's jobs (no minutes left, a billing problem): skipped until the next UTC month or until its variable is deleted.")
 	for i, p := range r.cfg.Pools {
 		fmt.Fprintf(w, "runner_router_pool_refused{pool=%q} %d\n", p.Name, b(r.decider.Refused(i)))
