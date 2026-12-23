@@ -42,6 +42,7 @@ spec:
             runner_router_pool_online_runners{pool={{ .name | quote }}} < {{ int .capacity }}
           for: {{ $.Values.prometheusRule.runnersOfflineFor }}
           labels:
+            pool: {{ .name | quote }}
             severity: warning
           annotations:
             summary: Runner pool {{`{{ $labels.pool }}`}} has fewer than {{ int .capacity }} runners online

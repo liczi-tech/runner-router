@@ -40,12 +40,12 @@
 3. Tag and push:
 
    ```bash
-   git tag -s v0.2.0 -m v0.2.0 && git push origin v0.2.0
+   git tag -s v0.3.0 -m v0.3.0 && git push origin v0.3.0
    ```
 
-4. `release.yml` builds linux/amd64 and linux/arm64, pushes `0.2.0`, `0.2`, `latest` and
+4. `release.yml` builds linux/amd64 and linux/arm64, pushes `0.3.0`, `0.3`, `latest` and
    `sha-<commit>` (plus `0` from 1.0 on), signs with cosign, attaches SBOM and provenance,
-   pushes the chart, and creates the GitHub release. A tag with a suffix (`v0.2.0-rc.1`) is a
+   pushes the chart, and creates the GitHub release. A tag with a suffix (`v0.3.0-rc.1`) is a
    pre-release: only its own tag and `sha-<commit>`, no `latest`.
 
 ## Verifying a published image
@@ -54,8 +54,8 @@ Use cosign v3 or later: the release signs with cosign v3, which stores signature
 referrers that cosign v2 doesn't find ("no signatures found").
 
 ```bash
-cosign verify docker.io/liczitech/runner-router:0.2.0 \
+cosign verify docker.io/liczitech/runner-router:0.3.0 \
   --certificate-identity-regexp '^https://github.com/liczi-tech/runner-router/.github/workflows/release.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-docker buildx imagetools inspect docker.io/liczitech/runner-router:0.2.0 --format '{{ json .SBOM }}' | head
+docker buildx imagetools inspect docker.io/liczitech/runner-router:0.3.0 --format '{{ json .SBOM }}' | head
 ```

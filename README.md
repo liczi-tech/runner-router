@@ -149,7 +149,7 @@ it walks the setup below with you and proves it with real jobs.
    ```bash
    docker run --rm -e DRY_RUN=true -e GITHUB_ORG=your-org -e FAIL_SAFE_POOL=onprem \
      -e GITHUB_TOKEN="$(gh auth token)" -e POOLS="$(cat pools.json)" \
-     docker.io/liczitech/runner-router:0.2.0
+     docker.io/liczitech/runner-router:0.3.0
    ```
 
 ## Is it for you?
