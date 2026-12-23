@@ -49,6 +49,66 @@ type fakeGitHub struct {
 	repoVars    map[string]string
 	repoPatches []string       // "repo=value"
 	patchFails  map[string]int // repo -> PATCHes that fail before one succeeds
+
+	// RUNS_ON_REFUSED_UNTIL, by place: a repository, or "" for the organization.
+	refusedVars       map[string]string
+	refusedWrites     []string // "POST core", "PATCH core", "DELETE core"
+	refusedWriteFails int      // writes that fail before one succeeds
+	refusedReadFails  bool     // the organization variable can't be read
+}
+
+// refusedVariable serves RUNS_ON_REFUSED_UNTIL in one place, as GitHub does any variable.
+func (f *fakeGitHub) refusedVariable(t *testing.T, w http.ResponseWriter, r *http.Request, place string) {
+	_, exists := f.refusedVars[place]
+	if r.Method == http.MethodGet {
+		switch {
+		case f.refusedReadFails:
+			w.WriteHeader(http.StatusBadGateway)
+		case !exists:
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			json.NewEncoder(w).Encode(map[string]string{"name": "RUNS_ON_REFUSED_UNTIL", "value": f.refusedVars[place]})
+		}
+		return
+	}
+	f.refusedWrites = append(f.refusedWrites, strings.TrimSpace(r.Method+" "+place))
+	if f.refusedWriteFails > 0 {
+		f.refusedWriteFails--
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	var body struct {
+		Name       string   `json:"name"`
+		Value      string   `json:"value"`
+		Visibility string   `json:"visibility"`
+		Repos      *[]int64 `json:"selected_repository_ids"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	switch {
+	case r.Method == http.MethodPost && exists:
+		w.WriteHeader(http.StatusConflict)
+		return
+	case r.Method != http.MethodPost && !exists:
+		w.WriteHeader(http.StatusNotFound)
+		return
+	case r.Method == http.MethodDelete:
+		delete(f.refusedVars, place)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	case body.Name != "RUNS_ON_REFUSED_UNTIL":
+		t.Errorf("%s variable named %q", r.Method, body.Name)
+	case r.Method == http.MethodPost && place == "" && (body.Visibility != "selected" || body.Repos == nil || len(*body.Repos) != 0):
+		t.Errorf("the organization variable must be visible to no repository, got %+v", body)
+	}
+	if f.refusedVars == nil {
+		f.refusedVars = map[string]string{}
+	}
+	f.refusedVars[place] = body.Value
+	if r.Method == http.MethodPost {
+		w.WriteHeader(http.StatusCreated)
+	} else {
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 func (f *fakeGitHub) run(id int64) *Run {
@@ -92,6 +152,11 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 			}
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"inst-token","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		case p == "/orgs/Org/actions/variables/RUNS_ON_REFUSED_UNTIL", p == "/orgs/Org/actions/variables" && r.Method == http.MethodPost:
+			f.refusedVariable(t, w, r, "")
+		case strings.HasSuffix(p, "/actions/variables/RUNS_ON_REFUSED_UNTIL"),
+			strings.HasPrefix(p, "/repos/Org/") && strings.HasSuffix(p, "/actions/variables") && r.Method == http.MethodPost:
+			f.refusedVariable(t, w, r, strings.Split(p, "/")[3])
 		case p == "/orgs/Org/actions/variables/RUNS_ON" && r.Method == http.MethodGet:
 			etagged(map[string]string{"name": "RUNS_ON", "value": f.value})
 		case p == "/orgs/Org/actions/variables/RUNS_ON" && r.Method == http.MethodPatch:
@@ -126,6 +191,9 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 			vs := []map[string]string{{"name": "DEPLOY_ENABLED", "value": "true"}}
 			if v, ok := f.repoVars[strings.Split(p, "/")[3]]; ok {
 				vs = append(vs, map[string]string{"name": "RUNS_ON", "value": v})
+			}
+			if v, ok := f.refusedVars[strings.Split(p, "/")[3]]; ok {
+				vs = append(vs, map[string]string{"name": "RUNS_ON_REFUSED_UNTIL", "value": v})
 			}
 			etagged(map[string]any{"total_count": len(vs), "variables": vs})
 		case strings.HasPrefix(p, "/repos/Org/") && strings.HasSuffix(p, "/actions/variables/RUNS_ON") && r.Method == http.MethodPatch:

@@ -13,7 +13,8 @@ steers one repository variable per repository instead (see
 Free gives private repositories **2,000 GitHub-hosted minutes a month**. When they run out and
 the Actions budget is $0, GitHub refuses hosted jobs ("recent account payments have failed or
 your spending limit needs to be increased"); the router then skips the pool until the next
-month ([Refused by GitHub](how-it-works.md#refused-by-github)). To spread the minutes over the
+month, or until you delete the variable that remembers it
+([Refused by GitHub](how-it-works.md#refused-by-github)). To spread the minutes over the
 month instead, give the GitHub-hosted pool `"dailyBudget": "1h", "budgetCounts": "jobs",
 "budgetCarryOver": true`, and keep a self-hosted pool as the fail-safe.
 
@@ -37,13 +38,15 @@ Or by hand: organization settings → Developer settings → GitHub Apps → **N
   - *Metadata:* Read-only (mandatory).
 - **Organization permissions:**
   - *Variables:* **Read and write**. It reads the variable, its repository list, and writes its
-    value.
+    value. It also creates and deletes `RUNS_ON_REFUSED_UNTIL`, which remembers
+    [a refusal by GitHub](how-it-works.md#refused-by-github).
 - **Where can this GitHub App be installed?** Only on this account.
 
 Repository scope needs no organization permission. Instead:
 
 - **Repository permissions:** *Variables:* **Read and write** (`actions_variables` in a
-  manifest or token request), *Actions:* **Read-only**, *Metadata:* Read-only.
+  manifest or token request), *Actions:* **Read-only**, *Metadata:* Read-only. Variables also
+  covers `RUNS_ON_REFUSED_UNTIL`, created and deleted in a repository whose job GitHub refused.
 
 Then **Generate a private key** (a `.pem` download), and **Install App** on the organization:
 *All repositories*, or the repositories you will manage. In repository scope, install it on

@@ -8,6 +8,9 @@ All notable changes are documented here. The format follows
 
 ### Changed
 
+- A refusal by GitHub (no minutes left, a billing problem) survives a restart: the router stores
+  its end in the variable `<VARIABLE_NAME>_REFUSED_UNTIL`. **Restarting the router no longer
+  clears it:** delete that variable after raising the budget (#9).
 - Docs: the comparison is re-checked against each project's own docs and adds SuperCI,
   actions-runner-control and shuntman; the README says where it runs in production.
 

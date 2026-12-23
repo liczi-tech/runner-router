@@ -28,7 +28,7 @@ Per pool (label `pool`):
 | `runner_router_pool_free_slots` | gauge | capacity − queued − running (negative while jobs queue) |
 | `runner_router_pool_budget_used_seconds` | gauge | budget spent today (this month with `budgetCarryOver`), pools with a budget |
 | `runner_router_pool_budget_seconds` | gauge | the daily budget (with `budgetCarryOver`: what the month allows up to today) |
-| `runner_router_pool_refused` | gauge | 1 while GitHub refuses the pool's jobs: skipped until the next UTC month |
+| `runner_router_pool_refused` | gauge | 1 while GitHub refuses the pool's jobs: skipped until the next UTC month, or until `RUNS_ON_REFUSED_UNTIL` is deleted |
 
 Router-wide:
 
@@ -41,7 +41,7 @@ Router-wide:
 | `runner_router_scope{scope}` | gauge | `VARIABLE_SCOPE` |
 | `runner_router_managed_repositories` | gauge | repositories the router steers |
 | `runner_router_repositories_lagging` | gauge | managed repositories not holding the pick yet (organization scope: 1 while the variable doesn't) |
-| `runner_router_variable_writes_total` | counter | variable writes |
+| `runner_router_variable_writes_total` | counter | variable writes, `RUNS_ON_REFUSED_UNTIL` included |
 | `runner_router_rate_limit_remaining` | gauge | `x-ratelimit-remaining` of the last answer |
 | `runner_router_rate_limited_total` | counter | rate-limit answers obeyed (a pause) |
 | `runner_router_effective_poll_seconds` | gauge | the poll interval in use (stretched by `READS_PER_MINUTE`) |
@@ -95,7 +95,10 @@ JSON lines on stdout (`log/slog`). The ones worth knowing:
 | `repository opted in` / `repository opted out` | repository scope: a repository gained or lost the variable |
 | `repositories lag the pick` | repository scope: writes that failed or wait for the budget, by repository |
 | `GitHub rate limit: pausing every GitHub call` / `GitHub rate-limit pause ended` | a rate-limit answer, why and until when |
-| `GitHub refuses jobs on the GitHub-hosted pool …` | a refused job took the pool out, with the run and until when |
+| `GitHub refuses jobs on the GitHub-hosted pool …` | a refused job took the pool out: the run, until when, the `variable` that remembers it, where it is (`stored_in`) and the command to `clear` it |
+| `GitHub-hosted pool skipped: a stored refusal` | the variable was found at start (or set by hand) |
+| `refusal cleared: …` | the variable was deleted: the pool may take runs again |
+| `ignoring a refusal that is no RFC 3339 time …` | the variable holds something else: delete it |
 | `refused run: re-running it on the pool picked instead` | re-routing re-runs a refused run |
 | `switching pool` | `from`, `to` and a `reason` such as `onprem 4/6 jobs (0 queued, 4 running, 2 free), the first pool with 2 free` |
 | `set variable` / `dry run: would set variable` | the write (or the write it would do) |
