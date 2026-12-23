@@ -45,6 +45,36 @@ free(pool)  = capacity - load
   variable's list that uses a pool's label directly loads that pool invisibly. Set the pool's
   `capacity` to what the managed repositories may use, or use `source: listener` for it.
 
+### One pool or several
+
+A run keeps its pool for the whole attempt. Split two equal servers into two pools, and a run's
+later jobs wait for the busy one while the other is idle. In one pool, GitHub gives each job to any
+free runner, which no per-run variable can match. So:
+
+- **One pool with a shared label** for static runners that can do the same jobs. Give every runner
+  the label, and set `capacity` to the number of runners.
+- **Separate pools** when the runners really differ: another operating system or architecture, much
+  slower hardware, a host that goes away (`until`), a cost limit (`dailyBudget`).
+- **The trade-off:** within one pool there is no order of preference. GitHub may give a job to the
+  slower runner while a faster one is free. If that hurts more than waiting, use two pools.
+
+**Actions Runner Controller:** scale sets can share jobs too. GitHub lets several have
+[the same name in different runner groups](https://docs.github.com/en/actions/how-tos/manage-runners/use-actions-runner-controller/deploy-runner-scale-sets#high-availability-and-automatic-failover)
+and hands their jobs out arbitrarily; that is one pool, with the sum of their `maxRunners` as its
+`capacity`. Scale sets with different names are separate pools, and so are pools measured with
+`source: listener`, which reads one listener each.
+
+Two static servers in one pool, then GitHub-hosted for the overflow
+([`static-servers.json`](../examples/pools/static-servers.json)):
+
+```json
+[
+  {"name": "servers", "value": "[\"self-hosted\",\"linux\"]", "capacity": 2, "countOnline": true},
+  {"name": "github", "value": "\"ubuntu-latest\"", "capacity": 20,
+   "githubHosted": true, "dailyBudget": "4h"}
+]
+```
+
 ### Counting online runners
 
 `capacity` is a fixed number: with one of two runners offline the router would still count two
