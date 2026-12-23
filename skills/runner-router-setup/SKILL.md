@@ -31,6 +31,7 @@ Ask, or read with `gh` where the user's token allows:
 | Organization and its plan | `gh api orgs/ORG --jq .plan.name` (`free`, `team`, `enterprise`) |
 | Repositories to steer, private or public | `gh repo list ORG --json name,visibility,isArchived` |
 | Self-hosted runners and their labels | `gh api orgs/ORG/actions/runners --jq '.runners[] \| [.name,.status,([.labels[].name]\|join(","))]'` |
+| Which self-hosted runners are interchangeable | the user: can they do the same jobs at about the same speed? |
 | Pool order, most preferred first | the user: e.g. GitHub-hosted → own server → laptop |
 | Fail-safe pool | the pool the user trusts most; no `until`, no `dailyBudget` |
 | Hosted minutes left this month | `gh api "organizations/ORG/settings/billing/usage/summary"` (org admin) |
@@ -38,6 +39,12 @@ Ask, or read with `gh` where the user's token allows:
 
 A pool is one label set: every runner that should take a pool's jobs carries the pool's
 labels. `capacity` = how many jobs those runners run at once (usually the runner count).
+
+**Ask whether the runners are interchangeable before you propose separate pools.** Those that are
+belong in one pool with a shared label: a run keeps its pool, so with two pools its later jobs wait
+for one runner while the other is idle. Separate pools are for runners that really differ (OS or
+architecture, much slower hardware, an end date, a cost limit). See *One pool or several* in
+`docs/how-it-works.md`.
 
 ## 2. Choose the scope
 
@@ -108,7 +115,8 @@ Most preferred first; `value` is the variable's exact JSON (`docs/configuration.
 ]
 ```
 
-with `FAIL_SAFE_POOL=server` and `MIN_FREE=1` for small pools.
+with `FAIL_SAFE_POOL=server` and `MIN_FREE=1` for small pools. `server` and `laptop` are separate
+because the laptop is slower and often off; two equal servers would share one pool.
 
 GitHub-hosted on GitHub Free:
 

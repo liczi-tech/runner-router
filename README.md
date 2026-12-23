@@ -123,7 +123,9 @@ it walks the setup below with you and proves it with real jobs.
 
    See [docs/workflows.md](docs/workflows.md) for what to leave out (deploys holding
    credentials, macOS, arm64).
-4. **Describe your pools**, most preferred first ([more examples](examples/pools/)):
+4. **Describe your pools**, most preferred first ([more examples](examples/pools/)). Runners that
+   can do the same jobs belong in one pool:
+   [one pool or several](docs/how-it-works.md#one-pool-or-several).
 
    ```json
    [
