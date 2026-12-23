@@ -40,9 +40,11 @@ Or by hand: organization settings → Developer settings → GitHub Apps → **N
   - *Variables:* **Read and write**. It reads the variable, its repository list, and writes its
     value. It also creates and deletes `RUNS_ON_REFUSED_UNTIL`, which remembers
     [a refusal by GitHub](how-it-works.md#refused-by-github).
+  - *Self-hosted runners:* **Read-only** (`organization_self_hosted_runners`), in either scope,
+    only if a pool uses [`countOnline`](how-it-works.md#counting-online-runners).
 - **Where can this GitHub App be installed?** Only on this account.
 
-Repository scope needs no organization permission. Instead:
+Repository scope needs no organization permission, unless a pool uses `countOnline`. Instead:
 
 - **Repository permissions:** *Variables:* **Read and write** (`actions_variables` in a
   manifest or token request), *Actions:* **Read-only**, *Metadata:* Read-only. Variables also
@@ -61,7 +63,8 @@ gh api /orgs/YOUR_ORG/installations --jq '.installations[] | {app_slug, app_id, 
 ```
 
 The router mints short-lived installation tokens (1 h) narrowed to exactly what its
-configuration uses: Actions *write* is requested only while `REROUTE=true`. Store the key in
+configuration uses: Actions *write* is requested only while `REROUTE=true`, *Self-hosted runners*
+only while a pool uses `countOnline`. Store the key in
 your secret manager and mount it as a file (`GITHUB_APP_PRIVATE_KEY_FILE`).
 
 ### Raising a permission later
@@ -71,6 +74,10 @@ organization owner must then **accept the new permission** on the installation (
 settings → GitHub Apps → the App → *Review request*). Until then every cancel fails with `403`,
 logged with `op="reroute"`, and nothing is moved.
 
+*Self-hosted runners* for `countOnline` is raised and accepted the same way. Until then the router
+runs without it: it logs a `403` on every poll and uses the configured `capacity`. It asks for the
+permission again with its next token, within an hour, or at once after a restart.
+
 ## Or a token
 
 For a trial, or where an App isn't possible, `GITHUB_TOKEN` (or `GITHUB_TOKEN_FILE`) takes a
@@ -78,7 +85,8 @@ token instead:
 
 - **Fine-grained personal access token**, resource owner = the organization: organization
   permission *Variables: Read and write*, repository permission *Actions: Read* (or *Read and
-  write* for re-routing) on the managed repositories. Repository scope: repository permission
+  write* for re-routing) on the managed repositories; for `countOnline` also the organization
+  permission *Self-hosted runners: Read*. Repository scope: repository permission
   *Variables: Read and write* instead of the organization one; the router manages every
   repository the token sees that has the variable.
 - **Classic token:** `admin:org` and `repo`. Too broad for production.

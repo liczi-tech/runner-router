@@ -6,6 +6,13 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Pool field `countOnline`, for static runners: the pool's capacity is at most the number of its
+  runners online. Off by default; needs the App's organization permission *Self-hosted runners:
+  Read-only*. Metric `runner_router_pool_online_runners`, Helm alert `RunnerRouterRunnersOffline`
+  (#10).
+
 ### Changed
 
 - A refusal by GitHub (no minutes left, a billing problem) survives a restart: the router stores

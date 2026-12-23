@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -40,8 +41,11 @@ type AppToken struct {
 	InstallationID string
 	Key            *rsa.PrivateKey
 	Permissions    map[string]string
-	HTTP           *http.Client
-	Now            func() time.Time
+	// Optional permissions are left out when the installation hasn't granted them: GitHub refuses
+	// a token that asks for one too many, and the rest must keep working.
+	Optional map[string]string
+	HTTP     *http.Client
+	Now      func() time.Time
 
 	mu      sync.Mutex
 	token   string
@@ -95,13 +99,13 @@ func (a *AppToken) Token(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	body, _ := json.Marshal(map[string]any{"permissions": a.Permissions})
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost,
-		a.API+"/app/installations/"+url.PathEscape(a.InstallationID)+"/access_tokens", bytes.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+jwt)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	resp, err := a.HTTP.Do(req)
+	perms := maps.Clone(a.Permissions)
+	maps.Copy(perms, a.Optional)
+	resp, err := a.requestToken(ctx, jwt, perms)
+	if err == nil && resp.StatusCode == http.StatusUnprocessableEntity && len(a.Optional) > 0 {
+		resp.Body.Close()
+		resp, err = a.requestToken(ctx, jwt, a.Permissions)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -119,6 +123,16 @@ func (a *AppToken) Token(ctx context.Context) (string, error) {
 	}
 	a.token, a.expires = out.Token, out.ExpiresAt
 	return a.token, nil
+}
+
+func (a *AppToken) requestToken(ctx context.Context, jwt string, perms map[string]string) (*http.Response, error) {
+	body, _ := json.Marshal(map[string]any{"permissions": perms})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost,
+		a.API+"/app/installations/"+url.PathEscape(a.InstallationID)+"/access_tokens", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+jwt)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	return a.HTTP.Do(req)
 }
 
 type cached struct {
@@ -543,6 +557,38 @@ func (g *GitHub) SetRepoVariable(ctx context.Context, repo, name, value string) 
 		return fmt.Errorf("PATCH %s variable %s: %s: %s", repo, name, resp.Status, msg)
 	}
 	return nil
+}
+
+// OnlineRunners returns the labels of every online self-hosted runner registered on the
+// organization (organization permission Self-hosted runners: read).
+func (g *GitHub) OnlineRunners(ctx context.Context) ([][]string, error) {
+	var online [][]string
+	for page := 1; ; page++ {
+		var out struct {
+			Runners []struct {
+				Status string `json:"status"`
+				Labels []struct {
+					Name string `json:"name"`
+				} `json:"labels"`
+			} `json:"runners"`
+		}
+		if err := g.get(ctx, "/orgs/"+url.PathEscape(g.Org)+"/actions/runners?per_page=100&page="+strconv.Itoa(page), &out); err != nil {
+			return nil, err
+		}
+		for _, r := range out.Runners {
+			if r.Status != "online" {
+				continue
+			}
+			var labels []string
+			for _, l := range r.Labels {
+				labels = append(labels, l.Name)
+			}
+			online = append(online, labels)
+		}
+		if len(out.Runners) < 100 {
+			return online, nil
+		}
+	}
 }
 
 // parallel calls fn for every item, repoParallelism at a time, and waits for all of them.

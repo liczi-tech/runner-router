@@ -6,6 +6,7 @@ pools:
   - name: onprem
     value: '"onprem-ci"'
     capacity: 6
+    countOnline: true
   - name: github
     value: '"ubuntu-latest"'
     capacity: 20

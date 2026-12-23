@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +56,10 @@ type fakeGitHub struct {
 	refusedWrites     []string // "POST core", "PATCH core", "DELETE core"
 	refusedWriteFails int      // writes that fail before one succeeds
 	refusedReadFails  bool     // the organization variable can't be read
+
+	runners         []map[string]any // the organization's self-hosted runners (runner)
+	runnersFail     bool             // their list answers 403
+	noRunnersAccess bool             // the installation lacks the runners permission
 }
 
 // refusedVariable serves RUNS_ON_REFUSED_UNTIL in one place, as GitHub does any variable.
@@ -146,12 +151,26 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 				Permissions map[string]string `json:"permissions"`
 			}
 			json.NewDecoder(r.Body).Decode(&body)
+			if f.noRunnersAccess && body.Permissions["organization_self_hosted_runners"] != "" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				fmt.Fprint(w, `{"message":"The permissions requested are not granted to this installation."}`)
+				return
+			}
 			f.tokenPerms = body.Permissions
 			if body.Permissions["organization_actions_variables"] != "write" {
 				t.Errorf("token request must narrow permissions, got %v", body.Permissions)
 			}
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"inst-token","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		case p == "/orgs/Org/actions/runners":
+			if f.runnersFail {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+				return
+			}
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			lo := min((page-1)*100, len(f.runners))
+			etagged(map[string]any{"total_count": len(f.runners), "runners": f.runners[lo:min(lo+100, len(f.runners))]})
 		case p == "/orgs/Org/actions/variables/RUNS_ON_REFUSED_UNTIL", p == "/orgs/Org/actions/variables" && r.Method == http.MethodPost:
 			f.refusedVariable(t, w, r, "")
 		case strings.HasSuffix(p, "/actions/variables/RUNS_ON_REFUSED_UNTIL"),

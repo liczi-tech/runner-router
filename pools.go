@@ -25,6 +25,8 @@ type Pool struct {
 	// Capacity is how many jobs the pool runs at once. With the listener source, 0 takes the
 	// listener's maxRunners.
 	Capacity int
+	// CountOnline caps Capacity at the organization's online runners that carry all of Labels.
+	CountOnline bool
 	// Source of the load: github (the managed repositories' active jobs, REST) or listener
 	// (one ARC listener's metrics).
 	Source             string
@@ -43,6 +45,7 @@ type poolJSON struct {
 	Name               string `json:"name"`
 	Value              string `json:"value"`
 	Capacity           *int   `json:"capacity"`
+	CountOnline        bool   `json:"countOnline"`
 	Source             string `json:"source"`
 	ListenerMetricsURL string `json:"listenerMetricsUrl"`
 	GitHubHosted       bool   `json:"githubHosted"`
@@ -91,7 +94,8 @@ func parsePools(raw, failSafe string) ([]Pool, int, error) {
 			where = fmt.Sprintf("POOLS[%d] (%s)", n, pj.Name)
 		}
 		bad := func(format string, a ...any) { errs = append(errs, where+": "+fmt.Sprintf(format, a...)) }
-		p := Pool{Name: pj.Name, Value: pj.Value, Source: pj.Source, ListenerMetricsURL: pj.ListenerMetricsURL, GitHubHosted: pj.GitHubHosted}
+		p := Pool{Name: pj.Name, Value: pj.Value, Source: pj.Source, ListenerMetricsURL: pj.ListenerMetricsURL, GitHubHosted: pj.GitHubHosted,
+			CountOnline: pj.CountOnline}
 		if p.Source == "" {
 			p.Source = sourceGitHub
 		}
@@ -137,6 +141,12 @@ func parsePools(raw, failSafe string) ([]Pool, int, error) {
 			bad("capacity must be above 0 (0 = maxRunners only with source listener)")
 		default:
 			p.Capacity = *pj.Capacity
+		}
+		if p.CountOnline && p.GitHubHosted {
+			bad("countOnline is for self-hosted runners, not a githubHosted pool")
+		}
+		if p.CountOnline && p.Source == sourceListener {
+			bad("countOnline needs source github")
 		}
 		if p.GitHubHosted {
 			githubHosted++
@@ -207,6 +217,11 @@ func githubHostedIndex(pools []Pool) int {
 		}
 	}
 	return -1
+}
+
+// countsOnline reports whether any pool counts its online runners.
+func countsOnline(pools []Pool) bool {
+	return slices.ContainsFunc(pools, func(p Pool) bool { return p.CountOnline })
 }
 
 func decideRules(pools []Pool) []PoolRule {

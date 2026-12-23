@@ -42,6 +42,9 @@ github:
 #   name          logs and the metrics' `pool` label; unique
 #   value         the variable's exact value, JSON as workflows read it with fromJSON
 #   capacity      jobs the pool runs at once (> 0; with source listener, 0 = the listener's maxRunners)
+#   countOnline   true: capacity is at most the runners online with the pool's labels. Static
+#                 runners only, not ARC; needs the App's organization permission Self-hosted
+#                 runners: Read-only
 #   source        github (default): queued and running jobs in the managed repositories
 #                 listener: an ARC listener's /metrics (listenerMetricsUrl)
 #   githubHosted  GitHub's machines (at most one pool)
@@ -139,6 +142,8 @@ prometheusRule:
   # A GitHub-hosted pool has been the target for this long: GitHub minutes are being spent.
   githubHostedFor: 1h
   stalledFor: 15m
+  # Pools with countOnline: fewer runners online than the pool's capacity for this long.
+  runnersOfflineFor: 15m
   # Longer than a switch takes at the write budget (managed repositories x 9 s by default).
   laggingFor: 30m
 

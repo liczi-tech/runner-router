@@ -35,6 +35,18 @@ spec:
           annotations:
             summary: Runner pool {{`{{ $labels.pool }}`}} takes no jobs
             description: The pool has had jobs queued and none running, so runner-router sends new runs elsewhere. Check the pool's runners.
+        {{- range .Values.pools }}
+        {{- if .countOnline }}
+        - alert: RunnerRouterRunnersOffline
+          expr: runner_router_pool_online_runners{pool={{ .name | quote }}} < {{ int .capacity }}
+          for: {{ $.Values.prometheusRule.runnersOfflineFor }}
+          labels:
+            severity: warning
+          annotations:
+            summary: Runner pool {{ .name }} has fewer than {{ int .capacity }} runners online
+            description: runner-router counts only the online ones, so new runs go elsewhere sooner. Bring the runner back, or lower the pool's capacity.
+        {{- end }}
+        {{- end }}
         - alert: RunnerRouterBlind
           expr: time() - runner_router_last_success_timestamp_seconds > 600 or absent(runner_router_last_success_timestamp_seconds)
           for: 10m
