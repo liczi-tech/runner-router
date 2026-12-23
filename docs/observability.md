@@ -21,12 +21,13 @@ Per pool (label `pool`):
 | `runner_router_pool{pool,github_hosted}` | gauge | 1 for the pool new runs go to |
 | `runner_router_pool_eligible` | gauge | 1 while the pool may take runs (not past `until`, not stalled, budget left) |
 | `runner_router_pool_stalled` | gauge | 1 while skipped for jobs queued and none running |
-| `runner_router_pool_assigned_jobs` | gauge | queued + running jobs (absent while the load can't be read) |
+| `runner_router_pool_assigned_jobs` | gauge | queued + running + reserved jobs (absent while the load can't be read) |
 | `runner_router_pool_queued_jobs` | gauge | jobs waiting for a runner of the pool |
 | `runner_router_pool_running_jobs` | gauge | jobs running on the pool |
+| `runner_router_pool_reserved_jobs` | gauge | jobs of runs just re-run on the pool that GitHub doesn't list yet ([re-routing](rerouting.md#slots-of-moved-runs)) |
 | `runner_router_pool_capacity` | gauge | jobs the pool runs at once (with `countOnline`: at most the runners online) |
 | `runner_router_pool_online_runners` | gauge | runners online with the pool's labels, pools with `countOnline` only |
-| `runner_router_pool_free_slots` | gauge | capacity − queued − running (negative while jobs queue) |
+| `runner_router_pool_free_slots` | gauge | capacity − queued − running − reserved (negative while jobs queue) |
 | `runner_router_pool_budget_used_seconds` | gauge | budget spent today (this month with `budgetCarryOver`), pools with a budget |
 | `runner_router_pool_budget_seconds` | gauge | the daily budget (with `budgetCarryOver`: what the month allows up to today) |
 | `runner_router_pool_refused` | gauge | 1 while GitHub refuses the pool's jobs: skipped until the next UTC month, or until `RUNS_ON_REFUSED_UNTIL` is deleted |
