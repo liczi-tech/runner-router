@@ -14,6 +14,9 @@ All notable changes are documented here. The format follows
   (#10).
 - Histogram `runner_router_job_wait_seconds{pool}`: how long jobs wait from their creation to their
   start on a runner (#11).
+- Re-routed runs keep their slots on the target pool reserved until GitHub lists their jobs there,
+  for 60 seconds at most, so the pool isn't picked again by mistake. Metric
+  `runner_router_pool_reserved_jobs` (#12).
 
 ### Changed
 

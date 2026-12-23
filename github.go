@@ -610,6 +610,7 @@ func parallel(items []string, fn func(string)) {
 // Job is the part of a workflow job the router reads.
 type Job struct {
 	ID         int64     `json:"id"`
+	RunAttempt int       `json:"run_attempt"`
 	Status     string    `json:"status"`
 	Labels     []string  `json:"labels"`
 	CreatedAt  time.Time `json:"created_at"`

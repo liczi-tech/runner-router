@@ -145,8 +145,20 @@ func PlanReroutes(cfg RerouteConfig, now time.Time, runs []Run, labels [][]strin
 type pendingRerun struct {
 	run     Run
 	to      string
+	jobs    int // jobs that will need a slot at once
 	tries   int
 	refused bool // GitHub refused the run on the GitHub-hosted pool: no cancel was needed
+}
+
+// reserveFor is how long a re-run's jobs hold their slots when GitHub never lists them: its lists
+// lag, or the run is already done.
+const reserveFor = 60 * time.Second
+
+// reservation is the slots a re-run's jobs take on a pool until GitHub lists them there.
+type reservation struct {
+	pool, jobs int
+	attempt    int // the new attempt: jobs of the one before don't count
+	until      time.Time
 }
 
 // rerouteState is what the router remembers about re-routes, in memory only: a restart forgets
@@ -154,6 +166,7 @@ type pendingRerun struct {
 type rerouteState struct {
 	decided     map[int64]bool // never decided twice, whatever happened next
 	pending     map[int64]*pendingRerun
+	reserved    map[int64]reservation // by run
 	nDecided    int
 	nCancelled  int
 	nRerunOK    int
@@ -162,7 +175,7 @@ type rerouteState struct {
 }
 
 func newRerouteState() rerouteState {
-	return rerouteState{decided: map[int64]bool{}, pending: map[int64]*pendingRerun{}}
+	return rerouteState{decided: map[int64]bool{}, pending: map[int64]*pendingRerun{}, reserved: map[int64]reservation{}}
 }
 
 func runAttrs(r Run) []any {
@@ -201,10 +214,17 @@ func (r *Router) reroute(ctx context.Context, now time.Time, runs []Run, loads [
 	targetRefused := r.decider.Refused(target) // a refused fail-safe pool still takes new runs
 	r.mu.Unlock()
 	slices.SortFunc(retry, func(a, b *pendingRerun) int { return cmp.Compare(a.run.ID, b.run.ID) })
+	spent := 0
 	for _, p := range retry {
-		if !(p.refused && targetRefused) && !r.waitsForVariable(ctx, p.run, target) {
-			r.rerun(act, p)
+		if !(p.refused && targetRefused) && !r.waitsForVariable(ctx, p.run, target) && r.rerun(act, p, target) {
+			spent += p.jobs
 		}
+	}
+	if spent > 0 && loads[target] != nil {
+		l := *loads[target]
+		l.Assigned += spent
+		loads = slices.Clone(loads)
+		loads[target] = &l
 	}
 
 	moves := PlanReroutes(cfg, now, runs, r.labels, r.hosted, loads, target, eligible, func(run Run) bool {
@@ -249,7 +269,7 @@ func (r *Router) reroute(ctx context.Context, now time.Time, runs []Run, loads [
 			r.log.Error("re-route: cancel failed, run left as it was", append(attrs, "err", err.Error())...)
 			continue
 		}
-		p := &pendingRerun{run: m.Run, to: to}
+		p := &pendingRerun{run: m.Run, to: to, jobs: len(fresh.Jobs)}
 		r.mu.Lock()
 		r.rr.nCancelled++
 		r.rr.pending[m.Run.ID] = p
@@ -262,7 +282,37 @@ func (r *Router) reroute(ctx context.Context, now time.Time, runs []Run, loads [
 	}
 	r.waitCancelled(ctx, act, cancelled)
 	for _, p := range cancelled {
-		r.rerun(act, p)
+		r.rerun(act, p, target)
+	}
+}
+
+// addReservations adds to every pool's load the re-run jobs GitHub doesn't list yet, and drops the
+// reservations whose jobs are all listed or that ran out.
+func (r *Router) addReservations(now time.Time, runs []Run, loads []*Load) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, res := range r.rr.reserved {
+		if !now.Before(res.until) {
+			delete(r.rr.reserved, id)
+			continue
+		}
+		if runs == nil {
+			continue // a failed read shows neither
+		}
+		listed := 0
+		for _, run := range runs {
+			for _, j := range run.Jobs {
+				if run.ID == id && j.RunAttempt >= res.attempt {
+					listed++
+				}
+			}
+		}
+		if listed >= res.jobs {
+			delete(r.rr.reserved, id)
+		} else if l := loads[res.pool]; l != nil {
+			l.Reserved += res.jobs - listed
+			l.Assigned += res.jobs - listed
+		}
 	}
 }
 
@@ -310,9 +360,10 @@ func (r *Router) waitsForVariable(ctx context.Context, run Run, target int) bool
 	return err != nil || vars[strings.ToUpper(r.cfg.Variable)] != r.cfg.Pools[target].Value
 }
 
-// rerun tries one re-run of a cancelled run. After RerunTries failures it gives up loudly: the
-// run stays cancelled and someone must re-run it by hand.
-func (r *Router) rerun(ctx context.Context, p *pendingRerun) {
+// rerun tries one re-run of a cancelled run on the target pool, reserves its slots there, and
+// reports whether it worked. After RerunTries failures it gives up loudly: the run stays cancelled
+// and someone must re-run it by hand.
+func (r *Router) rerun(ctx context.Context, p *pendingRerun, target int) bool {
 	attrs := append(runAttrs(p.run), "to", p.to)
 	err := r.gh.RerunRun(ctx, p.run.Repo, p.run.ID)
 	r.mu.Lock()
@@ -320,8 +371,9 @@ func (r *Router) rerun(ctx context.Context, p *pendingRerun) {
 	if err == nil {
 		delete(r.rr.pending, p.run.ID)
 		r.rr.nRerunOK++
+		r.rr.reserved[p.run.ID] = reservation{pool: target, jobs: p.jobs, attempt: p.run.RunAttempt + 1, until: r.now().Add(reserveFor)}
 		r.log.Info("re-route: run re-run", attrs...)
-		return
+		return true
 	}
 	p.tries++
 	r.errorsByOp["reroute"]++
@@ -330,9 +382,10 @@ func (r *Router) rerun(ctx context.Context, p *pendingRerun) {
 		delete(r.rr.pending, p.run.ID)
 		r.rr.nRerunError++
 		r.log.Error("re-route: re-run failed for good, the run stays cancelled: re-run it by hand", attrs...)
-		return
+		return false
 	}
 	r.log.Warn("re-route: RE-RUN FAILED, the run is cancelled; retrying next poll", attrs...)
+	return false
 }
 
 // pendingIDs lists cancelled runs not re-run yet, for the shutdown log.

@@ -61,6 +61,19 @@ move is logged as `reroute skipped: run started`, counted in
 
 A run is therefore cancelled only while it is waiting for a runner, never once any of it runs.
 
+## Slots of moved runs
+
+GitHub's lists lag behind a re-run, so the next poll may not see the moved jobs yet and the target
+would look emptier than it is. After a successful re-run the router therefore **reserves** the
+run's jobs on the target pool: those the new attempt doesn't show yet count as assigned, for the
+pick and for further moves. A pool with 6 slots that got 5 moved jobs, of which GitHub shows 2, has
+1 free slot, not 4.
+
+A reservation ends once the new attempt shows as many jobs as were moved, or after 60 seconds (a
+short run may be done by then). Runs GitHub refused reserve their refused jobs the same way.
+Reserved jobs don't count as queued, so they never make a pool look stalled.
+`runner_router_pool_reserved_jobs` shows them.
+
 ## When a re-run fails
 
 A run is cancelled at most once. If the re-run call fails, it's retried on the next polls (the

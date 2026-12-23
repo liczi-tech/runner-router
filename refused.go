@@ -35,10 +35,9 @@ func (r *Router) checkRefused(ctx context.Context, now time.Time, repos []string
 		}
 	}
 	r.mu.Unlock()
+	refusedHere := func(j Job) bool { return j.Refused() && PoolOfJob(j.Labels, r.labels, r.hosted) == r.hosted }
 	for _, run := range runs {
-		i := slices.IndexFunc(run.Jobs, func(j Job) bool {
-			return j.Refused() && PoolOfJob(j.Labels, r.labels, r.hosted) == r.hosted
-		})
+		i := slices.IndexFunc(run.Jobs, refusedHere)
 		if i < 0 {
 			continue
 		}
@@ -66,7 +65,13 @@ func (r *Router) checkRefused(ctx context.Context, now time.Time, repos []string
 		if rerun {
 			r.rr.nDecided++
 			if !r.cfg.DryRun {
-				r.rr.pending[run.ID] = &pendingRerun{run: run, to: "the pool picked instead", refused: true}
+				jobs := 0
+				for _, j := range run.Jobs {
+					if refusedHere(j) {
+						jobs++
+					}
+				}
+				r.rr.pending[run.ID] = &pendingRerun{run: run, to: "the pool picked instead", jobs: jobs, refused: true}
 			}
 		}
 		r.mu.Unlock()

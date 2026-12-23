@@ -7,8 +7,12 @@ import (
 
 // Load is one pool's state at one moment: jobs assigned to it (queued or running), how many
 // of those wait for a runner and how many run, and how many it can run at once.
+//
+// Assigned also counts Reserved, jobs of a re-run GitHub doesn't list yet: they take slots, but
+// neither queue nor run, so they never make a pool look stalled.
 type Load struct {
 	Assigned int
+	Reserved int
 	Queued   int
 	Running  int
 	Capacity int
@@ -186,7 +190,11 @@ func (d *Decider) observe(i int, now time.Time, l *Load) {
 }
 
 func describe(name string, l *Load) string {
-	return fmt.Sprintf("%s %d/%d jobs (%d queued, %d running, %d free)", name, l.Assigned, l.Capacity, l.Queued, l.Running, l.Free())
+	reserved := ""
+	if l.Reserved > 0 {
+		reserved = fmt.Sprintf("%d reserved, ", l.Reserved)
+	}
+	return fmt.Sprintf("%s %d/%d jobs (%d queued, %d running, %s%d free)", name, l.Assigned, l.Capacity, l.Queued, l.Running, reserved, l.Free())
 }
 
 // qualifies reports whether pool k may be picked: load data, eligible, at least MinFree free.

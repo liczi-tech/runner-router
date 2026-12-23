@@ -492,6 +492,7 @@ func (r *Router) Tick(ctx context.Context) {
 
 	loads, runs := r.loads(ctx)
 	r.observeWaits(now, runs)
+	r.addReservations(now, runs, loads)
 	r.mu.Lock()
 	// Look for refused hosted jobs while runs go there and for refusedWindow after: a run can
 	// fail minutes after its refused job (its other jobs settle first).
@@ -656,9 +657,10 @@ func (r *Router) metrics(w http.ResponseWriter, _ *http.Request) {
 		name, help string
 		val        func(*Load) int
 	}{
-		{"runner_router_pool_assigned_jobs", "Jobs queued or running on the pool.", func(l *Load) int { return l.Assigned }},
+		{"runner_router_pool_assigned_jobs", "Jobs queued, running or reserved on the pool.", func(l *Load) int { return l.Assigned }},
 		{"runner_router_pool_queued_jobs", "Jobs waiting for a runner of the pool.", func(l *Load) int { return l.Queued }},
 		{"runner_router_pool_running_jobs", "Jobs running on the pool.", func(l *Load) int { return l.Running }},
+		{"runner_router_pool_reserved_jobs", "Jobs of re-run runs that GitHub doesn't list on the pool yet.", func(l *Load) int { return l.Reserved }},
 		{"runner_router_pool_capacity", "Jobs the pool runs at once.", func(l *Load) int { return l.Capacity }},
 	} {
 		gauge(m.name, m.help+" Absent while the pool's load cannot be read.")
@@ -674,7 +676,7 @@ func (r *Router) metrics(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprintf(w, "runner_router_pool_online_runners{pool=%q} %d\n", p.Name, n)
 		}
 	}
-	gauge("runner_router_pool_free_slots", "Capacity minus queued and running jobs (negative while jobs queue). Absent while the pool's load cannot be read.")
+	gauge("runner_router_pool_free_slots", "Capacity minus queued, running and reserved jobs (negative while jobs queue). Absent while the pool's load cannot be read.")
 	for i, p := range r.cfg.Pools {
 		if i < len(r.lastLoads) && r.lastLoads[i] != nil {
 			fmt.Fprintf(w, "runner_router_pool_free_slots{pool=%q} %d\n", p.Name, r.lastLoads[i].Free())
