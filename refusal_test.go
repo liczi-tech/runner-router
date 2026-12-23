@@ -245,20 +245,62 @@ func TestRefusalDryRunWritesNothing(t *testing.T) {
 	}
 }
 
-// Storing the refusal spends the variable write budget like any write.
+// Storing the refusal spends the variable write budget like any write, and goes first: with many
+// repositories the switch can take the whole hour's budget.
 func TestRefusalWritesCountTowardsTheBudget(t *testing.T) {
-	f, clock := refusedOrg(t0), &fakeClock{now: t0}
-	r, _ := refusalRouter(t, f, scopeOrganization, clock, func(c *Config) { c.WritesPerHour = 1 })
-	r.Tick(context.Background()) // the switch takes the hour's only write
-	if _, writes := f.refusal(); len(writes) != 0 {
-		t.Fatalf("no budget left: want no write, got %v", writes)
+	for name, s := range refusalScopes {
+		t.Run(name, func(t *testing.T) {
+			f, clock := refusedOrg(t0), &fakeClock{now: t0}
+			r, _ := refusalRouter(t, f, s.scope, clock, func(c *Config) { c.WritesPerHour = 1 })
+			r.Tick(context.Background())
+			if vars, _ := f.refusal(); vars[s.place] != jan1 {
+				t.Fatalf("want the hour's only write to store the refusal, got %v", vars)
+			}
+			wantMetrics(t, metricsBody(r), `runner_router_variable_writes_total 1`, `runner_router_repositories_lagging 1`)
+			clock.Set(at(3600))
+			r.Tick(context.Background())
+			wantMetrics(t, metricsBody(r), `runner_router_variable_writes_total 2`, `runner_router_repositories_lagging 0`)
+		})
 	}
-	clock.Set(at(3600))
+}
+
+// The billing problem outlasts the month: a job refused right after midnight takes the pool out
+// again on the first poll of the new month.
+func TestRefusedAgainRightAfterTheMonthTurned(t *testing.T) {
+	newYear := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	f, clock := refusedOrg(newYear.Add(-time.Minute)), &fakeClock{now: newYear.Add(-30 * time.Second)}
+	r, _ := refusalRouter(t, f, scopeOrganization, clock, nil)
 	r.Tick(context.Background())
-	if vars, _ := f.refusal(); vars[""] != jan1 {
-		t.Fatalf("an hour later the refusal is stored, got %v", vars)
+	f.dropRefusedRuns()
+	f.mu.Lock()
+	f.full["core"] = append(f.full["core"], &Run{ID: 204, Status: "failure", Event: "push", RunAttempt: 1, CreatedAt: newYear.Add(2 * time.Second),
+		Jobs: []Job{refusedJob(newYear.Add(12*time.Second), "ubuntu-latest")}})
+	f.mu.Unlock()
+	clock.Set(newYear.Add(10 * time.Second))
+	r.Tick(context.Background())
+	if vars, _ := f.refusal(); pick(r) != "onprem-ci" || vars[""] != "2027-02-01T00:00:00Z" {
+		t.Fatalf("want the pool out until February, picked %s, stored %v", pick(r), vars)
 	}
-	wantMetrics(t, metricsBody(r), `runner_router_variable_writes_total 2`)
+}
+
+// The repository holding the refusal is out of reach when the refusal ends: nothing left to delete.
+func TestEndedRefusalOutOfReachIsForgotten(t *testing.T) {
+	f, clock := refusedOrg(t0), &fakeClock{now: t0}
+	f.allRepos, f.repoVars = []string{"core", "web"}, map[string]string{"core": `"ubuntu-latest"`, "web": `"ubuntu-latest"`}
+	r, _ := refusalRouter(t, f, scopeRepository, clock, nil)
+	r.Tick(context.Background())
+	f.dropRefusedRuns()
+	f.mu.Lock()
+	f.archived, f.refusedWriteFails = map[string]bool{"core": true}, 99
+	f.mu.Unlock()
+	jan := time.Date(2027, 1, 1, 0, 0, 10, 0, time.UTC)
+	for i := range 10 {
+		clock.Set(jan.Add(time.Duration(i) * time.Minute))
+		r.Tick(context.Background())
+	}
+	if _, writes := f.refusal(); len(writes) > 2 {
+		t.Fatalf("want no endless deletes in an archived repository, got %v", writes)
+	}
 }
 
 // Repository scope: a refusal stored in any managed repository counts, one in a repository the

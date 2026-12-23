@@ -19,7 +19,7 @@ Per pool (label `pool`):
 | Metric | Type | Meaning |
 | --- | --- | --- |
 | `runner_router_pool{pool,github_hosted}` | gauge | 1 for the pool new runs go to |
-| `runner_router_pool_eligible` | gauge | 1 while the pool may take runs (not past `until`, not stalled, budget left) |
+| `runner_router_pool_eligible` | gauge | 1 while the pool may take runs (not past `until`, not stalled, not refused, budget left) |
 | `runner_router_pool_stalled` | gauge | 1 while skipped for jobs queued and none running |
 | `runner_router_pool_assigned_jobs` | gauge | queued + running + reserved jobs (absent while the load can't be read) |
 | `runner_router_pool_queued_jobs` | gauge | jobs waiting for a runner of the pool |
@@ -40,8 +40,10 @@ How long jobs wait, a histogram (`_bucket`, `_sum`, `_count`; label `pool`, buck
 
 It costs no extra API calls: the router counts each job once, when it first sees it on a runner in
 the runs it reads anyway. So it is a **sample that misses the shortest runs**: a run that starts and
-finishes between two polls is never seen. Jobs that started before the router did, and jobs a
-partial re-run copied from the attempt before, are left out. Without any `source: github` pool and
+finishes between two polls is never seen, and neither is a run's last job when it starts and ends
+between two polls. Jobs that started before the router did, and jobs a
+partial re-run copied from the attempt before, are left out; so are jobs first seen more than 10
+minutes after their start (after an outage). Without any `source: github` pool and
 with re-routing off, the router reads no runs and the histogram stays empty.
 
 ```promql
@@ -49,7 +51,7 @@ with re-routing off, the router reads no runs and the histogram stays empty.
 histogram_quantile(0.95, sum by (pool, le) (rate(runner_router_job_wait_seconds_bucket[1d])))
 
 # jobs queued on one pool while another has free slots
-runner_router_pool_queued_jobs > 0
+runner_router_pool_queued_jobs > 0 and runner_router_pool_free_slots <= 0
   and on() (max(runner_router_pool_free_slots and runner_router_pool_eligible == 1) > 0)
 ```
 

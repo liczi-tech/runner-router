@@ -72,8 +72,8 @@ func (r *Router) takeWrite(now time.Time, hourly bool) bool {
 }
 
 // managedRepositories reads the managed repositories, those that have the variable, with its value,
-// and the refusals stored in them. A repository the refusal is stored in and that can't be read
-// keeps its last known value: that is no deletion.
+// and the refusals stored in them. While the current refusal lasts, a repository that holds it and
+// can't be read keeps its last known value: that is no deletion.
 func (r *Router) managedRepositories(ctx context.Context) (values, refusals map[string]string, err error) {
 	all, err := r.gh.RepositoryVariables(ctx)
 	if err != nil {
@@ -93,7 +93,7 @@ func (r *Router) managedRepositories(ctx context.Context) (values, refusals map[
 			refusals[repo] = until
 		}
 	}
-	if all[in] == nil && stored != "" {
+	if until, _ := time.Parse(time.RFC3339, stored); all[in] == nil && r.now().Before(until) {
 		refusals[in] = stored
 	}
 	return values, refusals, nil
@@ -162,6 +162,7 @@ func (r *Router) syncRepos(ctx context.Context, now time.Time, pool, before int)
 			}
 		}
 	}
+	r.syncRefusal(ctx, now) // before the switch, which can take the whole hour's write budget
 	if left := r.writeRepos(ctx, now, r.cfg.Pools[pool], true); len(left) > 0 {
 		r.log.Warn("repositories lag the pick", "pool", r.cfg.Pools[pool].Name, "repos", strings.Join(left, ","))
 	}

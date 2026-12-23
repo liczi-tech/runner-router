@@ -71,7 +71,8 @@ pick and for further moves. A pool with 6 slots that got 5 moved jobs, of which 
 
 A reservation ends once the new attempt shows as many jobs as were moved, or after 60 seconds (a
 short run may be done by then). Runs GitHub refused reserve their refused jobs the same way.
-Reserved jobs don't count as queued, so they never make a pool look stalled.
+Reserved jobs don't count as queued, so they never make a pool look stalled. A pool measured with
+`source: listener` needs no reservation: its listener knows the jobs at once.
 `runner_router_pool_reserved_jobs` shows them.
 
 ## When a re-run fails

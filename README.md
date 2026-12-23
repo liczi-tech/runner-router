@@ -78,6 +78,7 @@ for pool in POOLS (most preferred first):
     skip if past pool.until
     skip if pool.dailyBudget is spent for today (UTC)
     skip if stalled: jobs queued and none running for STALL_AFTER (its runners are down)
+    skip if GitHub refuses its jobs: no hosted minutes left, or a billing problem
     skip if its load could not be read
     if pool.capacity - (queued + running jobs) >= MIN_FREE: RUNS_ON = pool; done
 RUNS_ON = FAIL_SAFE_POOL            # nothing has room: runs queue on the pool you trust

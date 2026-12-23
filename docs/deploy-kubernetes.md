@@ -85,6 +85,7 @@ pool, or without credentials.
 | `resources` | requests 10m/64Mi, limit 128Mi | |
 | `goMemLimit` | `100MiB` | keep below the memory limit |
 | `serviceMonitor.enabled`, `prometheusRule.enabled`, `networkPolicy.enabled` | `false` | |
+| `prometheusRule.githubHostedFor`, `.stalledFor`, `.runnersOfflineFor`, `.laggingFor` | `1h`, `15m`, `15m`, `30m` | how long before each alert fires |
 | `extraEnv`, `nodeSelector`, `tolerations`, `affinity`, `podAnnotations`, `podLabels`, `priorityClassName`, `imagePullSecrets` | | |
 
 All values with comments: [`values.yaml`](../deploy/helm/runner-router/values.yaml).

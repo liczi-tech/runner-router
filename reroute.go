@@ -286,7 +286,7 @@ func (r *Router) reroute(ctx context.Context, now time.Time, runs []Run, loads [
 	}
 }
 
-// addReservations adds to every pool's load the re-run jobs GitHub doesn't list yet, and drops the
+// addReservations adds to the load of pools measured on GitHub the re-run jobs GitHub doesn't list yet, and drops the
 // reservations whose jobs are all listed or that ran out.
 func (r *Router) addReservations(now time.Time, runs []Run, loads []*Load) {
 	r.mu.Lock()
@@ -309,7 +309,7 @@ func (r *Router) addReservations(now time.Time, runs []Run, loads []*Load) {
 		}
 		if listed >= res.jobs {
 			delete(r.rr.reserved, id)
-		} else if l := loads[res.pool]; l != nil {
+		} else if l := loads[res.pool]; l != nil && r.cfg.Pools[res.pool].Source == sourceGitHub { // a listener doesn't lag
 			l.Reserved += res.jobs - listed
 			l.Assigned += res.jobs - listed
 		}

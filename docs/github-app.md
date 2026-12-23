@@ -21,7 +21,8 @@ month instead, give the GitHub-hosted pool `"dailyBudget": "1h", "budgetCounts":
 ## Create the GitHub App
 
 Quickest, from a manifest (one click on GitHub; Actions *read and write*, Variables for the
-scope you pass, no webhook; the key lands in `~/.runner-router/`, mode 0600):
+scope you pass, no webhook; the key lands in `~/.runner-router/`, mode 0600). For `countOnline`,
+add the organization permission *Self-hosted runners: Read-only* by hand afterwards:
 
 ```bash
 python3 skills/runner-router-setup/scripts/create-github-app.py --org YOUR_ORG --scope repository

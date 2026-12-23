@@ -516,15 +516,13 @@ func (r *Router) Tick(ctx context.Context) {
 	if pool != before {
 		r.log.Info("switching pool", "from", r.cfg.Pools[before].Name, "to", r.cfg.Pools[pool].Name, "reason", reason, "dry_run", r.cfg.DryRun)
 	}
-	synced := true
 	if r.cfg.Scope == scopeRepository {
 		r.syncRepos(ctx, now, pool, before)
 	} else {
-		synced = r.syncOrg(ctx, now, pool, known, knownAt)
-	}
-	r.syncRefusal(ctx, now)
-	if !synced {
-		return
+		r.syncRefusal(ctx, now)
+		if !r.syncOrg(ctx, now, pool, known, knownAt) {
+			return
+		}
 	}
 	r.finishTick(ctx, now, runs, loads, pool)
 }

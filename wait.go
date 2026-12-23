@@ -33,7 +33,8 @@ func (h *waitHistogram) observe(seconds float64) {
 
 // observeWaits counts each job once, when it is first seen on a runner: the time from its creation
 // to its start. Left out are jobs that started before the router did (a restart would count them
-// twice) and those a partial re-run copied from the attempt before (started before created).
+// twice), those a partial re-run copied from the attempt before (started before created), and those
+// that started before the router's memory begins (a run back from waiting for an approval).
 func (r *Router) observeWaits(now time.Time, runs []Run) {
 	if runs == nil {
 		return // a failed read: nothing to count, and nothing ended
@@ -45,7 +46,7 @@ func (r *Router) observeWaits(now time.Time, runs []Run) {
 		if p < 0 || j.RunnerID == 0 && j.RunnerName == "" || j.StartedAt.Before(r.firstTick) || j.StartedAt.Before(j.CreatedAt) {
 			continue
 		}
-		if _, counted := r.waited[j.ID]; !counted {
+		if _, counted := r.waited[j.ID]; !counted && now.Sub(j.StartedAt) <= waitMemory {
 			r.waits[p].observe(j.StartedAt.Sub(j.CreatedAt).Seconds())
 		}
 		r.waited[j.ID] = now
