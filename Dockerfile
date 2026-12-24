@@ -10,7 +10,7 @@
 #
 # Standard library only (no go.sum): Dependabot watches the two base images below.
 
-FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c AS test
+FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS test
 WORKDIR /src
 COPY go.mod ./
 COPY *.go ./
